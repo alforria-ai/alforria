@@ -2,7 +2,7 @@
 // permission rules, appearance, and the server itself. Config edits go to the
 // global config (every project; a project's opencode.json still overrides).
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, Show, Switch } from "solid-js"
-import { api, type AuthMethod } from "../api/client"
+import { api, type AuthMethod, type CustomProvider } from "../api/client"
 import { leaveSettings, nav, openSettings } from "../nav/route"
 import { state } from "../store/store"
 import { Icon } from "../ui/icons"
@@ -10,6 +10,7 @@ import { setTheme, theme } from "../ui/theme"
 import { canNotify, enableNotifications, notifyOn } from "../platform"
 import { server } from "./server"
 import { ConnectDialog, type ConnectTarget } from "./connect"
+import { CustomProviderDialog } from "./custom-provider"
 import { loadModels } from "../sync/sync"
 import { loadCatalog, useCatalog } from "../sync/catalog"
 import { anyDirectory } from "../fleet/fleet"
@@ -93,21 +94,44 @@ function Providers() {
   const [methods] = createResource(() =>
     api.authMethods(anyDirectory()).catch(() => ({}) as Record<string, AuthMethod[]>),
   )
+  // OpenAI-compatible endpoints the global config defines. An older server
+  // without the route just has none.
+  const [custom, { refetch: refetchCustom }] = createResource(() =>
+    api.customProviders().catch(() => [] as CustomProvider[]),
+  )
   const [connecting, setConnecting] = createSignal<ConnectTarget | null>(null)
+  // The custom-provider dialog: `provider` to edit one, empty to add one.
+  const [editing, setEditing] = createSignal<{ provider?: CustomProvider } | null>(null)
+  const [removing, setRemoving] = createSignal<string | null>(null)
+  let addButton: HTMLButtonElement | undefined
   // Success shows in place: the row's state flips to Connected, and this
   // announces it.
   const [said, setSaid] = createSignal("")
+  const customOf = (id: string) => custom()?.find((p) => p.id === id)
   const rows = createMemo(() => {
     const c = catalog()
     if (!c) return []
     const connected = new Set(c.connected)
+    // A custom provider the catalog leaves out (disabled, say) still lists,
+    // so it can be edited or removed.
+    const listed = new Set(c.all.map((p) => p.id))
+    const missing = (custom() ?? [])
+      .filter((p) => !listed.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        source: "config",
+        env: [] as string[],
+        models: Object.fromEntries(p.models.map((m) => [m.id, { name: m.name ?? m.id }])),
+      }))
     // LibertAI leads (its sign-in is built in), then what's connected, then A–Z.
-    const rank = (id: string) => (id === "libertai" ? 0 : connected.has(id) ? 1 : 2)
-    return [...c.all].sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name))
+    const rank = (id: string) => (id === "libertai" ? 0 : connected.has(id) || customOf(id) ? 1 : 2)
+    return [...c.all, ...missing].sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name))
   })
   const signsIn = (id: string) => (methods()?.[id] ?? []).some((m) => m.type === "oauth")
   const refresh = () => {
     void refetch()
+    void refetchCustom()
     void loadModels()
   }
   const remove = async (id: string) => {
@@ -119,10 +143,29 @@ function Providers() {
       toast(`Could not remove: ${err instanceof Error ? err.message : err}`, "error")
     }
   }
+  const removeCustom = async (p: { id: string; name: string }) => {
+    setRemoving(null)
+    try {
+      await api.removeCustomProvider(p.id)
+      setSaid(`${p.name} removed`)
+      refresh()
+      // Its row is gone; land somewhere that stays.
+      addButton?.focus()
+    } catch (err) {
+      toast(`Could not remove ${p.name}: ${err instanceof Error ? err.message : err}`, "error")
+    }
+  }
   return (
     <>
       <h3>Providers</h3>
       <p class="lead">Credentials live on the server in auth.json. The browser never stores keys.</p>
+      <div class="settings-tools">
+        <button class="link-btn" ref={addButton} onClick={() => setEditing({})}>
+          <Icon name="plus" />
+          Add provider
+        </button>
+        <span>A local server (Ollama, vLLM, LM Studio), a gateway, or any OpenAI-compatible API.</span>
+      </div>
       <p class="sr-only" role="status">
         {said()}
       </p>
@@ -138,56 +181,113 @@ function Providers() {
           <For each={rows()}>
             {(p) => {
               const on = () => catalog()!.connected.includes(p.id)
+              const own = () => customOf(p.id)
               return (
                 <div class="row">
                   <span class="n">{p.name}</span>
                   <span class="d mono ep">{p.id}</span>
                   <span class="d cr">
-                    {on() ? (p.source === "env" ? `env · ${p.env[0] ?? ""}` : p.source) : "Not configured"}
+                    {own()
+                      ? `Custom · ${own()!.key ? "key stored" : "no key"}`
+                      : on()
+                        ? p.source === "env"
+                          ? `env · ${p.env[0] ?? ""}`
+                          : p.source
+                        : "Not configured"}
                   </span>
                   <span class="d mono r md">
                     {Object.keys(p.models).length}
                     <span class="unit">{Object.keys(p.models).length === 1 ? " model" : " models"}</span>
                   </span>
                   <Show
-                    when={on()}
+                    when={!own()}
                     fallback={
-                      <button
-                        class="link-btn st"
-                        classList={{ primary: signsIn(p.id) }}
-                        aria-label={`${signsIn(p.id) ? "Sign in to" : "Connect"} ${p.name}`}
-                        onClick={() => setConnecting({ id: p.id, name: p.name, env: p.env })}
-                      >
-                        {signsIn(p.id) ? "Sign in" : "Connect"}
-                      </button>
-                    }
-                  >
-                    <span class="st settings-pair">
-                      <span class="pill-state on">Connected</span>
-                      <Show
-                        when={p.source === "api"}
-                        fallback={
-                          // Connected through config or the environment, which can
-                          // point at a key that is not there. A stored credential
-                          // fills in for it, so signing in stays possible.
-                          <button
-                            class="link-btn"
-                            aria-label={`${signsIn(p.id) ? "Sign in to" : "Set a key for"} ${p.name}`}
-                            onClick={() => setConnecting({ id: p.id, name: p.name, env: p.env })}
-                          >
-                            {signsIn(p.id) ? "Sign in" : "Set key"}
-                          </button>
-                        }
-                      >
+                      <span class="st settings-pair">
                         <button
                           class="link-btn"
-                          aria-label={`${signsIn(p.id) ? "Sign out of" : "Remove the key for"} ${p.name}`}
-                          onClick={() => void remove(p.id)}
+                          aria-label={`Edit ${p.name}`}
+                          onClick={() => {
+                            setRemoving(null)
+                            setEditing({ provider: own() })
+                          }}
                         >
-                          {signsIn(p.id) ? "Sign out" : "Remove"}
+                          Edit
                         </button>
-                      </Show>
-                    </span>
+                        <button
+                          class="link-btn"
+                          data-remove
+                          aria-label={`Remove ${p.name}`}
+                          aria-expanded={removing() === p.id}
+                          onClick={() => setRemoving(p.id)}
+                        >
+                          Remove…
+                        </button>
+                      </span>
+                    }
+                  >
+                    <Show
+                      when={on()}
+                      fallback={
+                        <button
+                          class="link-btn st"
+                          classList={{ primary: signsIn(p.id) }}
+                          aria-label={`${signsIn(p.id) ? "Sign in to" : "Connect"} ${p.name}`}
+                          onClick={() => setConnecting({ id: p.id, name: p.name, env: p.env })}
+                        >
+                          {signsIn(p.id) ? "Sign in" : "Connect"}
+                        </button>
+                      }
+                    >
+                      <span class="st settings-pair">
+                        <span class="pill-state on">Connected</span>
+                        <Show
+                          when={p.source === "api"}
+                          fallback={
+                            // Connected through config or the environment, which can
+                            // point at a key that is not there. A stored credential
+                            // fills in for it, so signing in stays possible.
+                            <button
+                              class="link-btn"
+                              aria-label={`${signsIn(p.id) ? "Sign in to" : "Set a key for"} ${p.name}`}
+                              onClick={() => setConnecting({ id: p.id, name: p.name, env: p.env })}
+                            >
+                              {signsIn(p.id) ? "Sign in" : "Set key"}
+                            </button>
+                          }
+                        >
+                          <button
+                            class="link-btn"
+                            aria-label={`${signsIn(p.id) ? "Sign out of" : "Remove the key for"} ${p.name}`}
+                            onClick={() => void remove(p.id)}
+                          >
+                            {signsIn(p.id) ? "Sign out" : "Remove"}
+                          </button>
+                        </Show>
+                      </span>
+                    </Show>
+                  </Show>
+                  <Show when={removing() === p.id}>
+                    <div class="confirm-row" role="alert">
+                      <span>
+                        Remove <b>{p.name}</b>
+                        {own()?.key ? " and its stored key" : ""}? A default model that uses it is cleared, and every
+                        project on this server reloads.
+                      </span>
+                      <button class="link-btn danger" onClick={() => void removeCustom(p)}>
+                        Remove
+                      </button>
+                      <button
+                        class="link-btn"
+                        ref={(el) => setTimeout(() => el.focus())}
+                        onClick={(e) => {
+                          const back = e.currentTarget.closest(".row")?.querySelector<HTMLElement>("[data-remove]")
+                          setRemoving(null)
+                          back?.focus()
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </Show>
                 </div>
               )
@@ -208,6 +308,23 @@ function Providers() {
             }}
           />
         )}
+      </Show>
+      <Show when={editing()}>
+        {(open) => {
+          // Read now: a save that lands after the dialog closed still reports.
+          const provider = open().provider
+          return (
+            <CustomProviderDialog
+              provider={provider}
+              taken={(custom() ?? []).map((p) => p.id)}
+              onClose={() => setEditing(null)}
+              onSaved={(saved) => {
+                setSaid(`${saved.name} ${provider ? "saved" : "added"}`)
+                refresh()
+              }}
+            />
+          )
+        }}
       </Show>
     </>
   )

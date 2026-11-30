@@ -141,6 +141,20 @@ fn families() -> Vec<PendingDialog> {
             provider_id: "libertai".into(),
         },
         PendingDialog::ProviderCustomId,
+        PendingDialog::ProviderCustomUrl {
+            provider_id: "local".into(),
+        },
+        PendingDialog::ProviderCustomKey {
+            provider_id: "local".into(),
+            base_url: "http://localhost:8000/v1".into(),
+        },
+        PendingDialog::ProviderCustomModels {
+            provider_id: "local".into(),
+            base_url: "http://localhost:8000/v1".into(),
+            api_key: None,
+            reason: "Could not list models at http://localhost:8000/v1/models: could not connect"
+                .into(),
+        },
         // DialogConfirm-style
         PendingDialog::ShareConsent {
             session_id: "ses_1".into(),
@@ -216,6 +230,9 @@ fn no_key_reaches_the_screen_behind_any_dialog() {
             PendingDialog::SessionRename { .. }
                 | PendingDialog::ProviderApiKey { .. }
                 | PendingDialog::ProviderCustomId
+                | PendingDialog::ProviderCustomUrl { .. }
+                | PendingDialog::ProviderCustomKey { .. }
+                | PendingDialog::ProviderCustomModels { .. }
                 | PendingDialog::ProviderOauth { .. }
                 | PendingDialog::ExportOptions
         ) || is_select_kind(&kind);

@@ -55,6 +55,9 @@ pub struct SyncState {
     pub console_state: Value,
     pub capabilities: bool,
     pub provider_auth: BTreeMap<String, Vec<Value>>,
+    /// The custom providers (`GET /provider/custom`, alforria extension):
+    /// `{ id, name, baseURL, models, key }`.
+    pub custom_provider: Vec<Value>,
     pub agent: Vec<Value>,
     pub command: Vec<Value>,
     pub permission: BTreeMap<String, Vec<PermissionV1Request>>,
@@ -1008,7 +1011,17 @@ async fn bootstrap_inner<S: StateCell>(cell: &S, api: &dyn ServerApi) -> Result<
     let (continue_, sessions) = continue_;
 
     // Non-blocking phase (`sync.tsx:519-539`).
-    let (command, lsp, mcp, mcp_resource, formatter, session_status, provider_auth, vcs) = tokio_join!(
+    let (
+        command,
+        lsp,
+        mcp,
+        mcp_resource,
+        formatter,
+        session_status,
+        provider_auth,
+        vcs,
+        custom_provider,
+    ) = tokio_join!(
         api.command_list(&loc),
         api.lsp_status(&loc),
         api.mcp_status(&loc),
@@ -1017,6 +1030,7 @@ async fn bootstrap_inner<S: StateCell>(cell: &S, api: &dyn ServerApi) -> Result<
         api.session_status(&loc),
         api.provider_auth(&loc),
         api.vcs_get(&loc),
+        api.custom_provider_list(&loc),
     );
     cell.with(move |state| {
         let sync = &mut state.sync;
@@ -1043,6 +1057,9 @@ async fn bootstrap_inner<S: StateCell>(cell: &S, api: &dyn ServerApi) -> Result<
         }
         if let Ok(v) = vcs {
             sync.vcs = if v.is_null() { None } else { Some(v) };
+        }
+        if let Ok(v) = custom_provider {
+            sync.custom_provider = v;
         }
     })
     .await;

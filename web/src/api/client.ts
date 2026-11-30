@@ -130,6 +130,26 @@ export interface CommandInput {
   parts?: { type: "file"; mime: string; filename?: string; url: string }[]
 }
 
+/** A model of a custom provider; `context` is its window when the server reports one. */
+export interface CustomModel {
+  id: string
+  name?: string
+  context?: number
+}
+
+/**
+ * An OpenAI-compatible provider the global config defines (alforria
+ * extension): a local server, a gateway, any API the catalog lacks.
+ */
+export interface CustomProvider {
+  id: string
+  name: string
+  baseURL: string
+  models: CustomModel[]
+  /** An API key for it is stored in auth.json. */
+  key: boolean
+}
+
 export interface ProviderList {
   providers: {
     id: string
@@ -274,6 +294,26 @@ export const api = {
       signal: opts.signal,
       body: { method, code: opts.code },
     }),
+  // Custom providers (alforria extension). Saving or removing one reloads
+  // every instance, like PATCH /global/config.
+  customProviders: () => request<CustomProvider[]>("GET", "/provider/custom"),
+  /**
+   * The models `baseURL` lists. With no key given, `providerID` lends that
+   * provider's stored one. A URL that can't be listed answers 502 with
+   * `service: "models"`.
+   */
+  discoverModels: (body: { baseURL: string; apiKey?: string; providerID?: string }, signal?: AbortSignal) =>
+    request<{ models: CustomModel[] }>("POST", "/provider/discover", { body, signal }),
+  /**
+   * Add or edit one. An absent or empty key keeps the stored one; absent or
+   * empty models are listed by the server (502 `service: "models"` when it can't).
+   */
+  saveCustomProvider: (
+    id: string,
+    body: { name?: string; baseURL: string; apiKey?: string; models?: (string | CustomModel)[] },
+  ) => request<CustomProvider>("PUT", `/provider/custom/${encodeURIComponent(id)}`, { body }),
+  /** Removes its config entry, its stored key, and a default model that points at it. */
+  removeCustomProvider: (id: string) => request<boolean>("DELETE", `/provider/custom/${encodeURIComponent(id)}`),
   mcpStatus: (directory?: string) =>
     request<Record<string, { status: string; error?: string }>>("GET", "/mcp", { directory }),
   lspStatus: (directory?: string) =>

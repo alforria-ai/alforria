@@ -432,7 +432,10 @@ pub fn handle_key(app: &mut App, key: &crossterm::event::KeyEvent) -> Vec<Effect
         | PendingDialog::WorkflowRun { .. }
         | PendingDialog::WorkflowNew
         | PendingDialog::ProviderCustomId
-        | PendingDialog::ProviderApiKey { .. } => prompt_key(app, key),
+        | PendingDialog::ProviderApiKey { .. }
+        | PendingDialog::ProviderCustomUrl { .. }
+        | PendingDialog::ProviderCustomKey { .. }
+        | PendingDialog::ProviderCustomModels { .. } => prompt_key(app, key),
         PendingDialog::ProviderOauth { .. } => oauth_key(app, key),
         PendingDialog::ExportOptions => export_key(app, key),
         PendingDialog::Alert { .. } | PendingDialog::Help => {
@@ -637,6 +640,9 @@ pub fn paste(app: &mut App, text: &str) -> bool {
         | PendingDialog::WorkflowNew
         | PendingDialog::ProviderCustomId
         | PendingDialog::ProviderApiKey { .. }
+        | PendingDialog::ProviderCustomUrl { .. }
+        | PendingDialog::ProviderCustomKey { .. }
+        | PendingDialog::ProviderCustomModels { .. }
         | PendingDialog::ProviderOauth { .. } => {
             if let Some(frame) = app.ui.dialogs.top_mut() {
                 frame.input.extend(line);
@@ -703,12 +709,13 @@ fn prompt_confirm(app: &mut App, kind: PendingDialog, input: String) -> Vec<Effe
                 .strip_prefix("@ai-sdk/")
                 .unwrap_or(input.trim());
             if is_valid_custom_provider_id(provider_id) {
-                return open(
-                    app,
-                    PendingDialog::ProviderAuthMethod {
-                        provider_id: provider_id.to_string(),
-                    },
-                );
+                let provider_id = provider_id.to_string();
+                // A catalog provider typed by id connects as from the list;
+                // any other id is a custom provider: its URL comes next.
+                if model::catalog_provider(app, &provider_id) {
+                    return open(app, PendingDialog::ProviderAuthMethod { provider_id });
+                }
+                return open(app, PendingDialog::ProviderCustomUrl { provider_id });
             }
             app.show_toast(Toast {
                 title: None,
@@ -717,6 +724,74 @@ fn prompt_confirm(app: &mut App, kind: PendingDialog, input: String) -> Vec<Effe
                 duration_ms: 5000,
             });
             open(app, PendingDialog::ProviderCustomId)
+        }
+        PendingDialog::ProviderCustomUrl { provider_id } => match normalize_base_url(&input) {
+            Ok(base_url) => open(
+                app,
+                PendingDialog::ProviderCustomKey {
+                    provider_id,
+                    base_url,
+                },
+            ),
+            Err(message) => {
+                app.show_toast(Toast {
+                    title: None,
+                    variant: ToastVariant::Error,
+                    message,
+                    duration_ms: 5000,
+                });
+                open(app, PendingDialog::ProviderCustomUrl { provider_id })
+            }
+        },
+        PendingDialog::ProviderCustomKey {
+            provider_id,
+            base_url,
+        } => {
+            crate::ui::dialogs::clear(app);
+            let key = input.trim();
+            vec![Effect::CustomProviderSave {
+                provider_id,
+                base_url,
+                api_key: (!key.is_empty()).then(|| key.to_string()),
+                models: Vec::new(),
+            }]
+        }
+        PendingDialog::ProviderCustomModels {
+            provider_id,
+            base_url,
+            api_key,
+            reason,
+        } => {
+            let mut models: Vec<String> = Vec::new();
+            for id in input.split([',', ' ', '\n']).map(str::trim) {
+                if !id.is_empty() && !models.iter().any(|known| known == id) {
+                    models.push(id.to_string());
+                }
+            }
+            if models.is_empty() {
+                app.show_toast(Toast {
+                    title: None,
+                    variant: ToastVariant::Error,
+                    message: "Name at least one model".to_string(),
+                    duration_ms: 5000,
+                });
+                return open(
+                    app,
+                    PendingDialog::ProviderCustomModels {
+                        provider_id,
+                        base_url,
+                        api_key,
+                        reason,
+                    },
+                );
+            }
+            crate::ui::dialogs::clear(app);
+            vec![Effect::CustomProviderSave {
+                provider_id,
+                base_url,
+                api_key,
+                models,
+            }]
         }
         PendingDialog::ProviderApiKey { provider_id } => {
             let key = input.trim();
@@ -751,11 +826,34 @@ fn is_valid_workflow_name(name: &str) -> bool {
 }
 
 /// `normalizeCustomProviderID` (`dialog-provider.tsx:61-65`):
-/// `/^[a-z0-9][a-z0-9-_]*$/`.
+/// `/^[a-z0-9][a-z0-9-_]*$/` — the server's custom-provider id rule too
+/// (`alforria_core::custom_provider::valid_id`).
 fn is_valid_custom_provider_id(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// A custom provider's base URL, trimmed of a trailing `/`. The server
+/// checks it properly (`custom_provider::normalize_base_url`); this only
+/// catches the typo before the key is asked for.
+fn normalize_base_url(input: &str) -> Result<String, String> {
+    let url = input.trim().trim_end_matches('/');
+    let host = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or_default();
+    if host.is_empty() || host.starts_with('/') || url.contains(char::is_whitespace) {
+        return Err(format!(
+            "Enter an http(s) URL, e.g. http://localhost:11434/v1{}",
+            if url.is_empty() {
+                String::new()
+            } else {
+                format!(" (not {url})")
+            }
+        ));
+    }
+    Ok(url.to_string())
 }
 
 /// `DialogExportOptions` keys (`ui/dialog-export-options.tsx`).
@@ -1123,6 +1221,9 @@ fn is_select_kind(kind: &PendingDialog) -> bool {
             | PendingDialog::WorkflowDelete { .. }
             | PendingDialog::ProviderCustomId
             | PendingDialog::ProviderApiKey { .. }
+            | PendingDialog::ProviderCustomUrl { .. }
+            | PendingDialog::ProviderCustomKey { .. }
+            | PendingDialog::ProviderCustomModels { .. }
             | PendingDialog::ProviderOauth { .. }
             | PendingDialog::UpdateAvailable { .. }
             | PendingDialog::ShareConsent { .. }
@@ -1616,6 +1717,13 @@ fn submit(app: &mut App, kind: &PendingDialog) -> Vec<Effect> {
                 crate::ui::dialogs::clear(app);
                 return vec![Effect::AuthRemove { provider_id }];
             }
+            if value == model::EDIT_CUSTOM_OPTION_VALUE {
+                return open(app, PendingDialog::ProviderCustomUrl { provider_id });
+            }
+            if value == model::REMOVE_CUSTOM_OPTION_VALUE {
+                crate::ui::dialogs::clear(app);
+                return vec![Effect::CustomProviderRemove { provider_id }];
+            }
             let method = model::auth_method(app, &provider_id, &value);
             // `method.type === "oauth"` (`dialog-provider.tsx:174-206`) —
             // authorize, then the auto/code sign-in dialog. Method prompts
@@ -1923,11 +2031,33 @@ fn content_lines(app: &App, dialog: &DialogFrame, theme: &Theme) -> Vec<Line<'st
         | PendingDialog::WorkflowRun { .. }
         | PendingDialog::WorkflowNew
         | PendingDialog::ProviderCustomId
-        | PendingDialog::ProviderApiKey { .. } => {
+        | PendingDialog::ProviderApiKey { .. }
+        | PendingDialog::ProviderCustomUrl { .. }
+        | PendingDialog::ProviderCustomKey { .. }
+        | PendingDialog::ProviderCustomModels { .. } => {
             // `DialogPrompt` (`dialog-prompt.tsx:96-140`): the header, the
             // description, the 3-row textarea, the submit hint.
             let run_title;
+            let custom_text;
             let (title, placeholder, description) = match &dialog.kind {
+                PendingDialog::ProviderCustomUrl { provider_id } => {
+                    custom_text = model::custom_url_description(app, provider_id);
+                    (
+                        "Base URL",
+                        "http://localhost:11434/v1",
+                        Some(custom_text.as_str()),
+                    )
+                }
+                PendingDialog::ProviderCustomKey { provider_id, .. } => {
+                    custom_text = model::custom_key_description(app, provider_id);
+                    ("API key", "API key", Some(custom_text.as_str()))
+                }
+                PendingDialog::ProviderCustomModels { reason, .. } => {
+                    custom_text = format!(
+                        "{reason}\n\nName the models to use, separated by commas or spaces."
+                    );
+                    ("Models", "llama3.1, qwen2.5-coder", Some(custom_text.as_str()))
+                }
                 PendingDialog::WorkflowRun { name, title, .. } => {
                     run_title = format!("Run {}", name.as_deref().unwrap_or("workflow"));
                     (
@@ -1946,7 +2076,7 @@ fn content_lines(app: &App, dialog: &DialogFrame, theme: &Theme) -> Vec<Line<'st
                 _ => (
                     "Other",
                     "Provider id",
-                    Some("This only stores a credential. Configure the provider in opencode.json to use it."),
+                    Some("An id from the list connects that provider. A new id adds an OpenAI-compatible endpoint (a local server, a gateway): its URL comes next."),
                 ),
             };
             let muted = Style::new().fg(theme.text_muted.to_color());

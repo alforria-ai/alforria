@@ -193,6 +193,27 @@ pub enum PendingDialog {
     ProviderApiKey {
         provider_id: String,
     },
+    /// alforria extension (`alforria_core::custom_provider`): a new id
+    /// from [`PendingDialog::ProviderCustomId`] — or "Change URL or
+    /// models" on a custom provider — asks for the OpenAI-compatible base
+    /// URL, then [`PendingDialog::ProviderCustomKey`].
+    ProviderCustomUrl {
+        provider_id: String,
+    },
+    /// The custom provider's API key; empty for none (a local server) or,
+    /// on an edit, to keep the stored one. Submitting saves the provider.
+    ProviderCustomKey {
+        provider_id: String,
+        base_url: String,
+    },
+    /// The server at `base_url` did not list its models: name them.
+    ProviderCustomModels {
+        provider_id: String,
+        base_url: String,
+        api_key: Option<String>,
+        /// Why the listing failed.
+        reason: String,
+    },
     /// `DialogConfirm.show` on `installation.update-available`
     /// (`app.tsx:1033-1079`).
     UpdateAvailable {
@@ -781,6 +802,21 @@ pub enum Effect {
     /// `auth.remove` — sign out of / drop the auth.json credential (the
     /// server also revokes a LibertAI session), then re-bootstrap.
     AuthRemove {
+        provider_id: String,
+    },
+    /// alforria extension: `PUT /provider/custom/{id}` — add or edit a
+    /// custom provider, then re-bootstrap. No models: the ones the server
+    /// lists; when it lists none, the
+    /// [`PendingDialog::ProviderCustomModels`] prompt opens.
+    CustomProviderSave {
+        provider_id: String,
+        base_url: String,
+        api_key: Option<String>,
+        models: Vec<String>,
+    },
+    /// `DELETE /provider/custom/{id}` — the entry and its key — then
+    /// re-bootstrap.
+    CustomProviderRemove {
         provider_id: String,
     },
     /// `provider.oauth.authorize` (`dialog-provider.tsx:184-205`), then

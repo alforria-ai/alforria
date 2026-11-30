@@ -4295,6 +4295,212 @@ button.tool-row:hover {
   margin: 0 auto 18px;
 }
 
+/* ───────────── custom provider ───────────── */
+
+/* The Providers page's add line, between the lead and the table. */
+.settings-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: -4px 0 16px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+/* A custom provider's row keeps its actions right while its remove confirm
+   opens under it. */
+.spec.providers .row > .st {
+  justify-self: end;
+}
+.spec.providers .row > .confirm-row {
+  justify-self: stretch;
+}
+.custom-provider {
+  width: min(560px, 100%);
+}
+/* The form holds the scrolling body and the fixed foot. */
+.cp-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cp-form .dialog-body {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+.cp-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.cp-form .other-input {
+  margin: 0;
+  height: 40px;
+}
+.cp-form .other-input.mono {
+  font: 400 12px/1.4 var(--f-mono);
+}
+.cp-form textarea.other-input {
+  display: block;
+  height: auto;
+  min-height: 92px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+.cp-form .other-input[readonly] {
+  background: transparent;
+  color: var(--ink-2);
+}
+.cp-form .other-input[aria-invalid="true"] {
+  border-color: var(--ink);
+}
+.cp-form .connect-note {
+  margin-top: 6px;
+}
+/* A refusal sits under what it refuses: ink on a 2px ink rule, never red. */
+.field-error {
+  margin: 6px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cp-models-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+.cp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.cp-head h3 {
+  flex: 1;
+  margin: 0;
+  font: 700 12px/1.35 var(--f-label);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+.custom-provider .link-btn:disabled,
+.custom-provider .link-btn:disabled:hover {
+  background: none;
+  color: var(--ink-3);
+  border-color: var(--rule);
+  cursor: default;
+}
+.cp-models-section > .field-error {
+  margin: 0 0 10px;
+}
+.cp-models {
+  max-height: 232px;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+}
+.cp-model {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--rule-soft);
+  cursor: pointer;
+}
+.cp-model:last-child {
+  border-bottom: 0;
+}
+.cp-model:hover {
+  background: var(--plate);
+}
+/* Drawn like a todo box: hollow, or filled with ink when picked. The row
+   takes the focus outline; the box is too small to carry one. */
+.cp-model input {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  border: 1px solid var(--rule-2);
+  border-radius: 0;
+  background: none;
+  cursor: pointer;
+}
+.cp-model input:checked {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.cp-model input:focus-visible {
+  outline: none;
+}
+.cp-model:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.cp-model .id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/1.3 var(--f-mono);
+}
+.cp-model:has(input:not(:checked)) .id {
+  color: var(--ink-3);
+}
+.cp-model .ctx {
+  font: 400 11px/1 var(--f-mono);
+  color: var(--ink-3);
+}
+.cp-models-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font: 400 11px/1 var(--f-mono);
+  color: var(--ink-3);
+}
+.cp-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--rule);
+}
+.cp-foot .connect-note {
+  flex: 1;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .cp-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cp-form .other-input,
+  .cp-form .other-input.mono {
+    font-size: 16px;
+  }
+  .cp-model {
+    min-height: 44px;
+  }
+  .cp-form .dialog-body {
+    padding-bottom: 20px;
+  }
+  .cp-foot {
+    flex-wrap: wrap;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .cp-foot .connect-note {
+    flex-basis: 100%;
+  }
+  .cp-foot .link-btn {
+    margin-left: auto;
+  }
+}
+
 /* ───────────── design review fixes ───────────── */
 
 /* Project header: the path gives way first (ellipsis at its start, so the

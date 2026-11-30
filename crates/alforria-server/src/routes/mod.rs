@@ -3,6 +3,7 @@
 //! stack (`httpapi/server.ts:276-297`).
 
 pub mod attention;
+pub mod custom_provider;
 pub mod doc;
 pub mod file_ext;
 pub mod goal;
@@ -48,6 +49,7 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     router = memory::register(router);
     router = posture::register(router);
     router = review::register(router);
+    router = custom_provider::register(router);
     // alforria extension: one guard over every route registered above
     // that names a session, on the route as matched and the id as decoded
     // (`confine::guard_session_writes`). A route added above is under it.

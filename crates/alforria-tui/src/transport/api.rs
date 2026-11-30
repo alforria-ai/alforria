@@ -94,6 +94,15 @@ pub struct Location {
     pub workspace: Option<String>,
 }
 
+/// What saving a custom provider came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustomProviderSaved {
+    /// The provider as saved: `{ id, name, baseURL, models, key }`.
+    Saved(Value),
+    /// The server did not list its models; the message says why.
+    NeedsModels(String),
+}
+
 /// `{ info, parts }` — the v1 message-with-parts wrapper (openapi
 /// `session.messages` items and the `session.prompt`/`.command`/`.shell`
 /// responses).
@@ -394,6 +403,24 @@ pub trait ServerApi: Send + Sync {
     async fn auth_set(&self, loc: &Location, provider_id: &str, key: &str) -> Result<bool>;
     /// `auth.remove`.
     async fn auth_remove(&self, loc: &Location, provider_id: &str) -> Result<bool>;
+    /// alforria extension: the custom providers (`GET /provider/custom`).
+    /// Test doubles and older servers have none.
+    async fn custom_provider_list(&self, _loc: &Location) -> Result<Vec<Value>> {
+        Ok(Vec::new())
+    }
+    /// `PUT /provider/custom/{id}` with `{ baseURL, apiKey?, models? }`.
+    async fn custom_provider_save(
+        &self,
+        _loc: &Location,
+        _provider_id: &str,
+        _body: Value,
+    ) -> Result<CustomProviderSaved> {
+        Err(anyhow!("custom providers are not available"))
+    }
+    /// `DELETE /provider/custom/{id}`.
+    async fn custom_provider_remove(&self, _loc: &Location, _provider_id: &str) -> Result<bool> {
+        Err(anyhow!("custom providers are not available"))
+    }
     /// `provider.oauth.authorize` — the `ProviderAuthAuthorization`, or
     /// `null` for a non-oauth method.
     async fn provider_oauth_authorize(
@@ -1044,6 +1071,51 @@ impl ServerApi for HttpServerApi {
         self.json(
             Method::DELETE,
             &format!("/auth/{}", seg(provider_id)),
+            loc,
+            &[],
+            None,
+        )
+        .await
+    }
+
+    async fn custom_provider_list(&self, loc: &Location) -> Result<Vec<Value>> {
+        self.get("/provider/custom", loc).await
+    }
+
+    async fn custom_provider_save(
+        &self,
+        loc: &Location,
+        provider_id: &str,
+        body: Value,
+    ) -> Result<CustomProviderSaved> {
+        let path = format!("/provider/custom/{}", seg(provider_id));
+        let response = self
+            .request(Method::PUT, &path, loc, &[], Some(body))
+            .await?;
+        let status = response.status;
+        let text = response
+            .text()
+            .await
+            .with_context(|| format!("{path} response body read failed"))?;
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if (200..300).contains(&status) {
+            return Ok(CustomProviderSaved::Saved(value));
+        }
+        let message = value["message"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("server error on {path}: {status}: {text}"));
+        // `UpstreamError` from the model listing: the client names them.
+        if status == 502 && value["service"] == "models" {
+            return Ok(CustomProviderSaved::NeedsModels(message));
+        }
+        Err(anyhow!(message))
+    }
+
+    async fn custom_provider_remove(&self, loc: &Location, provider_id: &str) -> Result<bool> {
+        self.json(
+            Method::DELETE,
+            &format!("/provider/custom/{}", seg(provider_id)),
             loc,
             &[],
             None,

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use alforria_core::catalog::Provider;
 use alforria_core::catalog::Providers;
+use alforria_core::custom_provider::{self, CustomModel, CustomProvider};
 use alforria_core::{CatalogService, ConfigLoader, GlobalPaths, LoadParams};
 use clap::ArgMatches;
 use serde_json::{json, Value};
@@ -341,6 +342,41 @@ pub fn list(
     Ok(())
 }
 
+/// The custom providers section of `providers list` (alforria extension):
+/// nothing when there are none.
+fn list_custom(ui: &mut Ui, customs: &[CustomProvider], file: &Path, home: &Path) {
+    if customs.is_empty() {
+        return;
+    }
+    ui.empty();
+    intro(
+        ui,
+        &format!(
+            "Custom providers {}{}{}",
+            style::TEXT_DIM,
+            display_path(file, home),
+            style::TEXT_NORMAL
+        ),
+    );
+    for provider in customs {
+        let count = provider.models.len();
+        let plural = if count == 1 { "" } else { "s" };
+        log_info(
+            ui,
+            &format!(
+                "{} {}{} · {} · {count} model{plural}{}",
+                provider.name,
+                style::TEXT_DIM,
+                provider.id,
+                provider.base_url,
+                style::TEXT_NORMAL
+            ),
+        );
+    }
+    let plural = if customs.len() == 1 { "" } else { "s" };
+    outro(ui, &format!("{} custom provider{plural}", customs.len()));
+}
+
 // ---------------------------------------------------------------------------
 // login (providers.ts:299-489)
 // ---------------------------------------------------------------------------
@@ -614,7 +650,7 @@ fn login_provider(ui: &mut Ui, deps: &mut LoginDeps, args: &LoginArgs) -> Result
                 let id = prompt_provider_id(deps.prompter)?;
                 log_warn(
                     ui,
-                    &format!("This only stores a credential for {id} - you will need configure it in opencode.json, check the docs for examples."),
+                    &format!("This only stores a credential for {id}. To add an OpenAI-compatible endpoint (a local server, a gateway), run `alforria providers add {id}` instead."),
                 );
                 id
             } else {
@@ -700,6 +736,303 @@ pub fn logout(
 }
 
 // ---------------------------------------------------------------------------
+// add / remove — custom providers (alforria extension; no TS counterpart).
+// The entry is `alforria_core::custom_provider`'s, the one the web settings
+// and the TUI write through the server.
+// ---------------------------------------------------------------------------
+
+/// The `providers add` flag surface.
+#[derive(Debug, Clone, Default)]
+pub struct AddArgs {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    /// `--model a,b --model c` → `[a, b, c]`.
+    pub models: Vec<String>,
+}
+
+impl AddArgs {
+    pub fn from_matches(matches: &ArgMatches) -> Self {
+        AddArgs {
+            id: matches.get_one::<String>("id").cloned(),
+            name: matches.get_one::<String>("name").cloned(),
+            base_url: matches.get_one::<String>("base-url").cloned(),
+            api_key: matches.get_one::<String>("api-key").cloned(),
+            models: split_models(
+                matches
+                    .get_many::<String>("model")
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            ),
+        }
+    }
+}
+
+fn split_models<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in values.flat_map(|value| value.split(',')).map(str::trim) {
+        if !id.is_empty() && !out.iter().any(|known| known == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+/// `{base_url}/models` → the models listed there (`custom_provider::discover_models`).
+pub type Discover<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<Vec<CustomModel>, String>;
+
+/// Injected collaborators for `add` and `remove`.
+pub struct CustomDeps<'a> {
+    pub auth: &'a FileAuthStore,
+    /// Whether the catalog (models.dev, LibertAI) already has an id.
+    pub builtin: &'a dyn Fn(&str) -> bool,
+    /// The global config directory (`GlobalPaths::config`).
+    pub config_dir: &'a Path,
+    pub prompter: &'a mut dyn Prompter,
+    /// Stdin is a terminal: ask for what the flags leave out.
+    pub interactive: bool,
+    pub discover: Discover<'a>,
+}
+
+fn stored_api_key(auth: &FileAuthStore, id: &str) -> Option<String> {
+    let all = auth.all().ok()?;
+    let info = all.get(id)?;
+    (info["type"] == "api")
+        .then(|| info["key"].as_str().map(String::from))
+        .flatten()
+}
+
+fn listed(ids: &[String], limit: usize) -> String {
+    let shown = ids
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > limit {
+        format!("{shown} and {} more", ids.len() - limit)
+    } else {
+        shown
+    }
+}
+
+pub fn add(ui: &mut Ui, args: &AddArgs, deps: &mut CustomDeps) -> Result<(), TypedError> {
+    ui.empty();
+    intro(ui, "Add custom provider");
+    let builtin_hint = |id: &str| {
+        format!("{id} is already a catalog provider: connect it with `alforria providers login -p {id}`, or pick another id")
+    };
+    let prompted_id = args.id.is_none();
+    let id = match &args.id {
+        Some(id) => {
+            custom_provider::check_id(id).map_err(cli_error)?;
+            id.clone()
+        }
+        None if deps.interactive => loop {
+            let id = deps
+                .prompter
+                .text("Provider id (lowercase, e.g. ollama or my-gateway)")?
+                .trim()
+                .to_string();
+            if let Err(message) = custom_provider::check_id(&id) {
+                log_warn(ui, &message);
+            } else if (deps.builtin)(&id) {
+                log_warn(ui, &builtin_hint(&id));
+            } else {
+                break id;
+            }
+        },
+        None => {
+            return Err(cli_error(
+                "A provider id is required: alforria providers add <id> --base-url <url>",
+            ))
+        }
+    };
+    if (deps.builtin)(&id) {
+        return Err(cli_error(builtin_hint(&id)));
+    }
+    let file = custom_provider::global_config_file(deps.config_dir);
+    let config = custom_provider::read_config(&file).map_err(core_error)?;
+    let existing = config["provider"].get(&id);
+    let current = existing.and_then(|entry| CustomProvider::from_entry(&id, entry));
+    if current.is_some() {
+        log_info(ui, &format!("Editing {id}"));
+    }
+
+    let name = match &args.name {
+        Some(name) => name.trim().to_string(),
+        None if prompted_id && deps.interactive => deps
+            .prompter
+            .text(&format!(
+                "Display name (empty: {})",
+                current.as_ref().map(|c| c.name.as_str()).unwrap_or(&id)
+            ))?
+            .trim()
+            .to_string(),
+        None => String::new(),
+    };
+    let name = Some(name)
+        .filter(|name| !name.is_empty())
+        .or_else(|| current.as_ref().map(|c| c.name.clone()))
+        .unwrap_or_else(|| id.clone());
+
+    let base_url = match &args.base_url {
+        Some(url) => custom_provider::normalize_base_url(url).map_err(cli_error)?,
+        None if deps.interactive => loop {
+            let hint = match &current {
+                Some(current) => format!("Base URL (empty: {})", current.base_url),
+                None => "Base URL (OpenAI-compatible, e.g. http://localhost:11434/v1)".to_string(),
+            };
+            let input = deps.prompter.text(&hint)?;
+            let input = match (&current, input.trim().is_empty()) {
+                (Some(current), true) => current.base_url.clone(),
+                _ => input,
+            };
+            match custom_provider::normalize_base_url(&input) {
+                Ok(url) => break url,
+                Err(message) => log_warn(ui, &message),
+            }
+        },
+        None => match &current {
+            Some(current) => current.base_url.clone(),
+            None => return Err(cli_error("A base URL is required: --base-url <url>")),
+        },
+    };
+
+    let stored = stored_api_key(deps.auth, &id);
+    let api_key = match &args.api_key {
+        Some(key) => Some(key.trim().to_string()),
+        None if deps.interactive => Some(
+            deps.prompter
+                .password(if stored.is_some() {
+                    "API key (empty: keep the stored one)"
+                } else {
+                    "API key (empty: none)"
+                })?
+                .trim()
+                .to_string(),
+        ),
+        None => None,
+    }
+    .filter(|key| !key.is_empty());
+
+    let models: Vec<CustomModel> = if !args.models.is_empty() {
+        args.models.iter().map(CustomModel::new).collect()
+    } else {
+        log_info(ui, &format!("Listing models at {base_url}/models"));
+        // The stored key goes only to the server it was saved for.
+        let lent = current
+            .as_ref()
+            .filter(|current| custom_provider::same_origin(&current.base_url, &base_url))
+            .and(stored);
+        let key = api_key.clone().or(lent);
+        match (deps.discover)(&base_url, key.as_deref()) {
+            Ok(models) => models,
+            Err(message) if deps.interactive => {
+                log_warn(ui, &message);
+                loop {
+                    let ids = split_models(std::iter::once(
+                        deps.prompter.text("Model ids, comma-separated")?.as_str(),
+                    ));
+                    if !ids.is_empty() {
+                        break ids.into_iter().map(CustomModel::new).collect();
+                    }
+                }
+            }
+            Err(message) => {
+                return Err(cli_error(format!(
+                    "{message}. Name the models with --model <id>."
+                )))
+            }
+        }
+    };
+    let provider = CustomProvider {
+        id: id.clone(),
+        name: name.clone(),
+        base_url: base_url.clone(),
+        models,
+    };
+    custom_provider::write_patch(&file, &provider.patch(existing)).map_err(core_error)?;
+    if let Some(key) = api_key {
+        deps.auth
+            .set(&id, json!({"type": "api", "key": key}))
+            .map_err(server_error)?;
+        log_success(ui, &format!("API key stored ({})", mask_key(&key)));
+    }
+    let ids: Vec<String> = provider
+        .models
+        .iter()
+        .map(|model| format!("{id}/{}", model.id))
+        .collect();
+    log_success(ui, &format!("Models: {}", listed(&ids, 8)));
+    log_info(
+        ui,
+        &format!(
+            "Config {}{}{}",
+            style::TEXT_DIM,
+            file.display(),
+            style::TEXT_NORMAL
+        ),
+    );
+    let verb = if current.is_some() {
+        "Updated"
+    } else {
+        "Added"
+    };
+    let plural = if ids.len() == 1 { "" } else { "s" };
+    outro(
+        ui,
+        &format!("{verb} {name} with {} model{plural}", ids.len()),
+    );
+    Ok(())
+}
+
+pub fn remove(ui: &mut Ui, arg: Option<&str>, deps: &mut CustomDeps) -> Result<(), TypedError> {
+    ui.empty();
+    intro(ui, "Remove custom provider");
+    let file = custom_provider::global_config_file(deps.config_dir);
+    let config = custom_provider::read_config(&file).map_err(core_error)?;
+    let customs = custom_provider::list(&config, deps.builtin);
+    if customs.is_empty() {
+        log_error(ui, "No custom providers");
+        return Ok(());
+    }
+    let id = match arg {
+        Some(id) => id.to_string(),
+        None if deps.interactive => {
+            let options: Vec<(String, String)> = customs
+                .iter()
+                .map(|p| {
+                    (
+                        format!("{}{} {}", p.name, style::TEXT_DIM, p.id),
+                        p.id.clone(),
+                    )
+                })
+                .collect();
+            deps.prompter.select("Select provider", &options)?
+        }
+        None => {
+            return Err(cli_error(
+                "Name the provider: alforria providers remove <id>",
+            ))
+        }
+    };
+    let Some(provider) = customs.iter().find(|p| p.id == id) else {
+        return Err(cli_error(format!("No custom provider \"{id}\"")));
+    };
+    custom_provider::write_patch(&file, &custom_provider::removal_patch(&config, &id))
+        .map_err(core_error)?;
+    if deps.auth.has(&id) {
+        deps.auth.remove(&id).map_err(server_error)?;
+        log_info(ui, "Stored API key removed");
+    }
+    outro(ui, &format!("Removed {}", provider.name));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Command entry
 // ---------------------------------------------------------------------------
 
@@ -742,7 +1075,36 @@ pub fn run(matches: &ArgMatches, ui: &mut Ui) -> Result<(), TypedError> {
                 &providers,
                 &paths.data.join("auth.json"),
                 &paths.home,
-            )
+            )?;
+            let file = custom_provider::global_config_file(&paths.config);
+            // A config that does not parse is the loader's to report.
+            let config = custom_provider::read_config(&file).unwrap_or_default();
+            let customs = custom_provider::list(&config, |id| providers.contains_key(id));
+            list_custom(ui, &customs, &file, &paths.home);
+            Ok(())
+        }
+        Some(sub @ ("add" | "remove")) => {
+            let sub_matches = matches.subcommand_matches(sub).expect("subcommand");
+            let mut providers = catalog.get().map_err(core_error)?;
+            libertai.merge(&mut providers);
+            let builtin = |id: &str| providers.contains_key(id);
+            let discover =
+                |url: &str, key: Option<&str>| custom_provider::discover_models(url, key);
+            let mut prompter = StdinPrompter;
+            let mut deps = CustomDeps {
+                auth: &auth,
+                builtin: &builtin,
+                config_dir: &paths.config,
+                prompter: &mut prompter,
+                interactive: std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                discover: &discover,
+            };
+            if sub == "add" {
+                add(ui, &AddArgs::from_matches(sub_matches), &mut deps)
+            } else {
+                let id = sub_matches.get_one::<String>("provider").cloned();
+                remove(ui, id.as_deref(), &mut deps)
+            }
         }
         Some("login") => {
             let args = LoginArgs::from_matches(matches.subcommand_matches("login").expect("login"));
@@ -1550,4 +1912,265 @@ mod tests {
         }
       }
     }"#;
+
+    // ------------------------------------------------------------------
+    // add / remove (custom providers)
+    // ------------------------------------------------------------------
+
+    /// Answers prompts in order; `select` answers come from the same queue.
+    struct QueuePrompter(std::collections::VecDeque<String>, Vec<String>);
+
+    impl QueuePrompter {
+        fn new(answers: &[&str]) -> Self {
+            QueuePrompter(answers.iter().map(|a| a.to_string()).collect(), Vec::new())
+        }
+        fn next(&mut self, message: &str) -> Result<String, TypedError> {
+            self.1.push(message.to_string());
+            self.0.pop_front().ok_or(TypedError::UiCancelled)
+        }
+    }
+
+    impl Prompter for QueuePrompter {
+        fn select(
+            &mut self,
+            message: &str,
+            _options: &[(String, String)],
+        ) -> Result<String, TypedError> {
+            self.next(message)
+        }
+        fn text(&mut self, message: &str) -> Result<String, TypedError> {
+            self.next(message)
+        }
+        fn password(&mut self, message: &str) -> Result<String, TypedError> {
+            self.next(message)
+        }
+    }
+
+    fn discovered(url: &str, key: Option<&str>) -> Result<Vec<CustomModel>, String> {
+        match url {
+            "http://localhost:8000/v1" => {
+                assert_eq!(key, Some("sk-local-123456"));
+                let mut big = CustomModel::new("qwen");
+                big.context = Some(65536);
+                Ok(vec![CustomModel::new("llama"), big])
+            }
+            _ => Err(format!(
+                "Could not list models at {url}/models: could not connect"
+            )),
+        }
+    }
+
+    fn custom_deps<'a>(
+        auth: &'a FileAuthStore,
+        config_dir: &'a Path,
+        prompter: &'a mut dyn Prompter,
+        interactive: bool,
+    ) -> CustomDeps<'a> {
+        CustomDeps {
+            auth,
+            builtin: &|id: &str| id == "openai",
+            config_dir,
+            prompter,
+            interactive,
+            discover: &discovered,
+        }
+    }
+
+    fn config_at(dir: &Path) -> Value {
+        custom_provider::read_config(&custom_provider::global_config_file(dir)).unwrap()
+    }
+
+    #[test]
+    fn add_with_flags_writes_the_entry_and_stores_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_store(dir.path());
+        let config_dir = dir.path().join("config");
+        let mut prompter = QueuePrompter::new(&[]);
+        let args = AddArgs {
+            id: Some("local".into()),
+            name: Some("Local vLLM".into()),
+            base_url: Some("http://localhost:8000/v1/".into()),
+            api_key: Some("sk-local-123456".into()),
+            models: Vec::new(),
+        };
+        let (mut ui, captured) = Ui::capture(false);
+        add(
+            &mut ui,
+            &args,
+            &mut custom_deps(&auth, &config_dir, &mut prompter, false),
+        )
+        .unwrap();
+
+        let config = config_at(&config_dir);
+        let entry = &config["provider"]["local"];
+        assert_eq!(entry["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(entry["name"], "Local vLLM");
+        assert_eq!(entry["options"]["baseURL"], "http://localhost:8000/v1");
+        assert_eq!(entry["models"]["qwen"]["limit"]["context"], 65536);
+        assert_eq!(entry["models"]["llama"]["tool_call"], true);
+        assert_eq!(
+            auth.all().unwrap()["local"],
+            json!({"type": "api", "key": "sk-local-123456"})
+        );
+        let out = captured.stderr();
+        assert!(out.contains("Models: local/llama, local/qwen"), "{out}");
+        assert!(out.contains("Added Local vLLM with 2 models"), "{out}");
+        assert!(!out.contains("sk-local-123456"), "the key is masked: {out}");
+        assert!(prompter.1.is_empty(), "no prompts without a terminal");
+
+        // Listed under its own section.
+        let (mut ui, captured) = Ui::capture(false);
+        let customs = custom_provider::list(&config, |_| false);
+        list_custom(
+            &mut ui,
+            &customs,
+            &custom_provider::global_config_file(&config_dir),
+            dir.path(),
+        );
+        let out = captured.stderr();
+        assert!(out.contains("Custom providers"), "{out:?}");
+        assert!(out.contains("~/config/opencode.jsonc"), "{out:?}");
+        assert!(out.contains("http://localhost:8000/v1 · 2 models"), "{out}");
+
+        // Removing it drops the entry and the key.
+        let (mut ui, _) = Ui::capture(false);
+        remove(
+            &mut ui,
+            Some("local"),
+            &mut custom_deps(&auth, &config_dir, &mut prompter, false),
+        )
+        .unwrap();
+        assert!(config_at(&config_dir)["provider"].get("local").is_none());
+        assert!(!auth.has("local"));
+        let (mut ui, captured) = Ui::capture(false);
+        remove(
+            &mut ui,
+            Some("local"),
+            &mut custom_deps(&auth, &config_dir, &mut prompter, false),
+        )
+        .unwrap();
+        assert!(captured.stderr().contains("No custom providers"));
+    }
+
+    #[test]
+    fn add_asks_for_what_is_missing_on_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_store(dir.path());
+        let config_dir = dir.path().join("config");
+        // A bad id, a catalog id, then a good one; a bad URL, then one that
+        // lists nothing, so the model ids are asked for.
+        let mut prompter = QueuePrompter::new(&[
+            "Bad Id",
+            "openai",
+            "gateway",
+            "",
+            "not a url",
+            "https://gw.example/v1",
+            "",
+            " ",
+            "m1, m2,m1",
+        ]);
+        let (mut ui, captured) = Ui::capture(false);
+        add(
+            &mut ui,
+            &AddArgs::default(),
+            &mut custom_deps(&auth, &config_dir, &mut prompter, true),
+        )
+        .unwrap();
+        let entry = &config_at(&config_dir)["provider"]["gateway"];
+        assert_eq!(entry["name"], "gateway");
+        assert_eq!(entry["options"]["baseURL"], "https://gw.example/v1");
+        assert_eq!(
+            entry["models"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["m1", "m2"]
+        );
+        assert!(!auth.has("gateway"), "an empty key stores nothing");
+        let out = captured.stderr();
+        assert!(
+            out.contains("openai is already a catalog provider"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Could not list models at https://gw.example/v1/models"),
+            "{out}"
+        );
+        assert!(prompter.0.is_empty(), "every answer was used");
+
+        // Editing: the URL is kept from the entry, the models replaced.
+        let mut prompter = QueuePrompter::new(&["", ""]);
+        let args = AddArgs {
+            id: Some("gateway".into()),
+            models: vec!["m3".into()],
+            ..AddArgs::default()
+        };
+        let (mut ui, captured) = Ui::capture(false);
+        add(
+            &mut ui,
+            &args,
+            &mut custom_deps(&auth, &config_dir, &mut prompter, true),
+        )
+        .unwrap();
+        let entry = &config_at(&config_dir)["provider"]["gateway"];
+        assert_eq!(entry["options"]["baseURL"], "https://gw.example/v1");
+        assert_eq!(
+            entry["models"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["m3"]
+        );
+        assert!(captured.stderr().contains("Updated gateway with 1 model"));
+    }
+
+    #[test]
+    fn add_without_a_terminal_names_what_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_store(dir.path());
+        let config_dir = dir.path().join("config");
+        let mut prompter = QueuePrompter::new(&[]);
+        let cases = [
+            (AddArgs::default(), "A provider id is required"),
+            (
+                AddArgs {
+                    id: Some("openai".into()),
+                    ..AddArgs::default()
+                },
+                "alforria providers login -p openai",
+            ),
+            (
+                AddArgs {
+                    id: Some("x".into()),
+                    ..AddArgs::default()
+                },
+                "A base URL is required",
+            ),
+            (
+                AddArgs {
+                    id: Some("x".into()),
+                    base_url: Some("http://down.example/v1".into()),
+                    ..AddArgs::default()
+                },
+                "Name the models with --model",
+            ),
+        ];
+        for (args, expected) in cases {
+            let (mut ui, _) = Ui::capture(false);
+            let err = add(
+                &mut ui,
+                &args,
+                &mut custom_deps(&auth, &config_dir, &mut prompter, false),
+            )
+            .unwrap_err();
+            let TypedError::Cli(err) = err else {
+                panic!("{err:?}")
+            };
+            assert!(format!("{err:?}").contains(expected), "{err:?}");
+        }
+        assert!(!custom_provider::global_config_file(&config_dir).exists());
+    }
 }

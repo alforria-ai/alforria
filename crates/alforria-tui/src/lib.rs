@@ -744,6 +744,60 @@ pub async fn execute_effect(
             // call needs indirection.
             Box::pin(execute_effect(app, api, Effect::Bootstrap { fatal: false })).await;
         }
+        Effect::CustomProviderSave {
+            provider_id,
+            base_url,
+            api_key,
+            models,
+        } => {
+            let mut body = serde_json::json!({ "baseURL": base_url });
+            if let Some(key) = &api_key {
+                body["apiKey"] = serde_json::json!(key);
+            }
+            if !models.is_empty() {
+                body["models"] = serde_json::json!(models);
+            }
+            let result = api
+                .custom_provider_save(&Location::default(), &provider_id, body)
+                .await;
+            let saved = crate::ui::dialogs::model::custom_provider_saved(
+                &mut *app.lock().await,
+                &provider_id,
+                &base_url,
+                api_key,
+                result,
+            );
+            if saved {
+                // The server reloaded its instances: the provider list, the
+                // connected set and the models all moved.
+                Box::pin(execute_effect(app, api, Effect::Bootstrap { fatal: false })).await;
+            }
+        }
+        Effect::CustomProviderRemove { provider_id } => {
+            let result = api
+                .custom_provider_remove(&Location::default(), &provider_id)
+                .await;
+            {
+                let mut app = app.lock().await;
+                app.show_toast(match &result {
+                    Ok(_) => Toast {
+                        title: None,
+                        variant: ToastVariant::Success,
+                        message: format!("Removed {provider_id}"),
+                        duration_ms: 5000,
+                    },
+                    Err(error) => Toast {
+                        title: None,
+                        variant: ToastVariant::Error,
+                        message: format!("{error:#}"),
+                        duration_ms: 5000,
+                    },
+                });
+            }
+            if result.is_ok() {
+                Box::pin(execute_effect(app, api, Effect::Bootstrap { fatal: false })).await;
+            }
+        }
         Effect::AuthRemove { provider_id } => {
             let result = api.auth_remove(&Location::default(), &provider_id).await;
             let ok = result.is_ok();

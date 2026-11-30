@@ -783,6 +783,37 @@ fn providers() -> Command {
                 .about("log out from a configured provider")
                 .arg(Arg::new("provider").help("provider id or name to log out from")),
         )
+        .subcommand(
+            Command::new("add")
+                .about("add or edit a custom OpenAI-compatible provider")
+                .arg(
+                    Arg::new("id")
+                        .help("provider id: lowercase letters, numbers, '-' and '_' (prompted for when omitted)"),
+                )
+                .arg(Arg::new("name").long("name").help("display name (default: the id)"))
+                .arg(
+                    Arg::new("base-url")
+                        .long("base-url")
+                        .visible_alias("url")
+                        .help("OpenAI-compatible base URL, e.g. http://localhost:11434/v1"),
+                )
+                .arg(Arg::new("api-key").long("api-key").help(
+                    "API key, stored in auth.json (asked for on a terminal when omitted)",
+                ))
+                .arg(
+                    Arg::new("model")
+                        .long("model")
+                        .short('m')
+                        .action(ArgAction::Append)
+                        .help("model id, repeatable or comma-separated (default: the models the server lists)"),
+                ),
+        )
+        .subcommand(
+            Command::new("remove")
+                .alias("rm")
+                .about("remove a custom provider and its stored key")
+                .arg(Arg::new("provider").help("custom provider id")),
+        )
 }
 
 fn agent() -> Command {
@@ -1198,6 +1229,45 @@ mod tests {
                 format_error_needed(&err)
             );
         }
+    }
+
+    #[test]
+    fn providers_add_and_remove_parse_their_flags() {
+        let matches = cli()
+            .try_get_matches_from([
+                "alforria",
+                "providers",
+                "add",
+                "local",
+                "--url",
+                "http://localhost:8000/v1",
+                "--api-key",
+                "sk",
+                "-m",
+                "a,b",
+                "--model",
+                "c",
+            ])
+            .unwrap();
+        let add = matches.subcommand_matches("providers").unwrap();
+        let args = providers::AddArgs::from_matches(add.subcommand_matches("add").unwrap());
+        assert_eq!(args.id.as_deref(), Some("local"));
+        assert_eq!(args.base_url.as_deref(), Some("http://localhost:8000/v1"));
+        assert_eq!(args.api_key.as_deref(), Some("sk"));
+        assert_eq!(args.models, ["a", "b", "c"]);
+
+        let matches = cli()
+            .try_get_matches_from(["alforria", "auth", "rm", "local"])
+            .unwrap();
+        let remove = matches.subcommand_matches("providers").unwrap();
+        assert_eq!(
+            remove
+                .subcommand_matches("remove")
+                .unwrap()
+                .get_one::<String>("provider")
+                .map(String::as_str),
+            Some("local")
+        );
     }
 
     #[test]

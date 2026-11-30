@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod config;
 pub mod control_plane;
 pub mod credential;
+pub mod custom_provider;
 pub mod event;
 pub mod filesystem;
 pub mod format;

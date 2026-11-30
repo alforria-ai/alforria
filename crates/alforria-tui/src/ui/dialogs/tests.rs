@@ -693,3 +693,204 @@ fn stored_credentials_offer_sign_out() {
     ));
     assert!(app.ui.dialogs.is_empty());
 }
+
+fn type_text(app: &mut App, text: &str) {
+    for char in text.chars() {
+        key(app, KeyCode::Char(char), KeyModifiers::NONE);
+    }
+}
+
+fn last_toast(app: &App) -> String {
+    app.ui
+        .toasts
+        .last()
+        .map(|toast| toast.message.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn other_adds_a_custom_provider_one_step_at_a_time() {
+    let mut app = new_app();
+    app.state.sync.provider_next = serde_json::json!({
+        "all": [{"id": "openai", "name": "OpenAI"}],
+        "connected": [],
+    });
+
+    // An id from the catalog connects that provider, as the list does.
+    open(&mut app, PendingDialog::ProviderCustomId);
+    type_text(&mut app, "openai");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.dialogs.top_kind(),
+        Some(&PendingDialog::ProviderAuthMethod {
+            provider_id: "openai".to_string()
+        })
+    );
+
+    // A new id asks for the URL, then the key.
+    open(&mut app, PendingDialog::ProviderCustomId);
+    type_text(&mut app, "local");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.dialogs.top_kind(),
+        Some(&PendingDialog::ProviderCustomUrl {
+            provider_id: "local".to_string()
+        })
+    );
+    type_text(&mut app, "localhost:8000");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        last_toast(&app).contains("http(s) URL"),
+        "{}",
+        last_toast(&app)
+    );
+    assert!(matches!(
+        app.ui.dialogs.top_kind(),
+        Some(PendingDialog::ProviderCustomUrl { .. })
+    ));
+    type_text(&mut app, "http://localhost:8000/v1/");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.dialogs.top_kind(),
+        Some(&PendingDialog::ProviderCustomKey {
+            provider_id: "local".to_string(),
+            base_url: "http://localhost:8000/v1".to_string(),
+        })
+    );
+
+    // An empty key is none: the server lists the models.
+    let effects = key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        effects,
+        vec![Effect::CustomProviderSave {
+            provider_id: "local".to_string(),
+            base_url: "http://localhost:8000/v1".to_string(),
+            api_key: None,
+            models: Vec::new(),
+        }]
+    );
+    assert!(app.ui.dialogs.is_empty());
+}
+
+#[test]
+fn a_server_without_a_model_list_asks_for_the_ids() {
+    use crate::transport::api::CustomProviderSaved;
+    let mut app = new_app();
+    let saved = model::custom_provider_saved(
+        &mut app,
+        "gw",
+        "https://gw.example/v1",
+        Some("sk-1".to_string()),
+        Ok(CustomProviderSaved::NeedsModels(
+            "Could not list models at https://gw.example/v1/models: 404 Not Found".to_string(),
+        )),
+    );
+    assert!(!saved);
+    let text = render_lines(&mut app, 100, 30).join("\n");
+    assert!(text.contains("404 Not Found"), "{text}");
+
+    // Nothing named: asked again.
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(last_toast(&app), "Name at least one model");
+    type_text(&mut app, " llama, qwen llama");
+    let effects = key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        effects,
+        vec![Effect::CustomProviderSave {
+            provider_id: "gw".to_string(),
+            base_url: "https://gw.example/v1".to_string(),
+            api_key: Some("sk-1".to_string()),
+            models: vec!["llama".to_string(), "qwen".to_string()],
+        }]
+    );
+
+    let saved = model::custom_provider_saved(
+        &mut app,
+        "gw",
+        "https://gw.example/v1",
+        None,
+        Ok(CustomProviderSaved::Saved(serde_json::json!({
+            "id": "gw", "name": "Gateway", "models": [{"id": "llama"}, {"id": "qwen"}],
+        }))),
+    );
+    assert!(saved);
+    assert_eq!(last_toast(&app), "Saved Gateway with 2 models");
+    let saved = model::custom_provider_saved(
+        &mut app,
+        "openai",
+        "https://gw.example/v1",
+        None,
+        Err(anyhow::anyhow!("openai is already a catalog provider")),
+    );
+    assert!(!saved);
+    assert!(last_toast(&app).contains("already a catalog provider"));
+}
+
+#[test]
+fn a_custom_provider_can_be_edited_or_removed() {
+    let mut app = new_app();
+    app.state.sync.provider_next = serde_json::json!({
+        "all": [{"id": "local", "name": "Local"}],
+        "connected": ["local"],
+    });
+    app.state.sync.custom_provider = vec![serde_json::json!({
+        "id": "local", "name": "Local", "baseURL": "http://localhost:8000/v1",
+        "models": [{"id": "a"}, {"id": "b"}], "key": true,
+    })];
+
+    let options = model::auth_method_options(&app, "local");
+    let labels: Vec<&str> = options.iter().map(|o| o.title.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["API key", "Change URL or models", "Remove custom provider"]
+    );
+    assert_eq!(
+        options[1].description.as_deref(),
+        Some("http://localhost:8000/v1 · 2 models")
+    );
+    assert!(model::custom_url_description(&app, "local").contains("Now http://localhost:8000/v1."));
+    assert!(model::custom_key_description(&app, "local").contains("keep the stored key"));
+
+    // Typing its id under Other edits it rather than connecting it.
+    open(&mut app, PendingDialog::ProviderCustomId);
+    type_text(&mut app, "local");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.dialogs.top_kind(),
+        Some(&PendingDialog::ProviderCustomUrl {
+            provider_id: "local".to_string()
+        })
+    );
+
+    open(
+        &mut app,
+        PendingDialog::ProviderAuthMethod {
+            provider_id: "local".to_string(),
+        },
+    );
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.dialogs.top_kind(),
+        Some(&PendingDialog::ProviderCustomUrl {
+            provider_id: "local".to_string()
+        })
+    );
+
+    open(
+        &mut app,
+        PendingDialog::ProviderAuthMethod {
+            provider_id: "local".to_string(),
+        },
+    );
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let effects = key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        effects,
+        vec![Effect::CustomProviderRemove {
+            provider_id: "local".to_string()
+        }]
+    );
+    assert!(app.ui.dialogs.is_empty());
+}

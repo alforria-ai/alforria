@@ -98,7 +98,7 @@ fn publish(
 // ---------------------------------------------------------------------------
 
 /// `globalConfigFile` (config.ts:140-146).
-fn global_config_file(ctx: &ServerContext) -> PathBuf {
+pub(crate) fn global_config_file(ctx: &ServerContext) -> PathBuf {
     let paths = ctx.global_paths();
     let candidates = [
         paths.config.join("opencode.jsonc"),
@@ -144,14 +144,34 @@ pub async fn global_config_update(
     if !payload.is_object() {
         return Err(payload_error("Expected an object"));
     }
-    let file = global_config_file(&ctx);
+    Ok(json_ok(patch_global_config(&ctx, &payload)?))
+}
+
+/// The global config file as it stands on disk (`{}` when there is none).
+pub(crate) fn read_global_config(ctx: &ServerContext) -> Result<Value, ServerError> {
+    let file = global_config_file(ctx);
+    match std::fs::read_to_string(&file) {
+        Ok(text) if !text.trim().is_empty() => Ok(alforria_core::parse_jsonc(&text, &file)?),
+        _ => Ok(json!({})),
+    }
+}
+
+/// Merge `payload` into the global config file and, when that changed it,
+/// reload every instance — `PATCH /global/config`, and the custom-provider
+/// routes (`routes/custom_provider.rs`). Returns the merged document.
+pub(crate) fn patch_global_config(
+    ctx: &ServerContext,
+    payload: &Value,
+) -> Result<Value, ServerError> {
+    let file = global_config_file(ctx);
+    let existed = std::fs::exists(&file).unwrap_or(false);
     let before = std::fs::read_to_string(&file).unwrap_or_else(|_| "{}".to_string());
-    let mut merged = if std::fs::exists(&file).unwrap_or(false) {
+    let mut merged = if existed {
         alforria_core::parse_jsonc(&before, &file)?
     } else {
         json!({})
     };
-    alforria_core::merge_patch(&mut merged, &payload);
+    alforria_core::merge_patch(&mut merged, payload);
     alforria_core::config::schema::decode_config(&merged, &file)?;
     // `writableGlobal` — a cleared `shell` drops the key (config.ts:148-157).
     if merged["shell"] == json!("") {
@@ -160,7 +180,9 @@ pub async fn global_config_update(
         }
     }
     let serialized = serde_json::to_string_pretty(&merged).expect("serialization");
-    let changed = std::fs::exists(&file).unwrap_or(false) && serialized != before;
+    // The first write creates the file: what the instances loaded had none
+    // of it, so they reload too.
+    let changed = !existed || serialized != before;
     std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))
         .map_err(|err| defect(format!("failed to create config dir: {err}")))?;
     std::fs::write(&file, &serialized).map_err(defect)?;
@@ -187,7 +209,7 @@ pub async fn global_config_update(
             json!({}),
         ));
     }
-    Ok(json_ok(merged))
+    Ok(merged)
 }
 
 /// `dispose` (`handlers/global.ts:73-75`).
@@ -272,7 +294,7 @@ fn auth_info_valid(value: &Value) -> bool {
 
 /// `authSet` (`handlers/control.ts:7-13`).
 /// Which client sent a credential change, for the auth write log.
-fn client_of(headers: &axum::http::HeaderMap) -> String {
+pub(crate) fn client_of(headers: &axum::http::HeaderMap) -> String {
     let text = |name: header::HeaderName| {
         headers
             .get(name)

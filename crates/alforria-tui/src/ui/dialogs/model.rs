@@ -499,11 +499,128 @@ pub fn auth_method_options(app: &App, provider_id: &str) -> Vec<SelectOption> {
             .with_value(SIGN_OUT_OPTION_VALUE),
         );
     }
+    options.extend(custom_options(app, provider_id));
     options
 }
 
 /// The auth-method option that drops the stored credential.
 pub const SIGN_OUT_OPTION_VALUE: &str = "__alforria_sign_out__";
+/// A custom provider's option that asks for its URL (and key) again.
+pub const EDIT_CUSTOM_OPTION_VALUE: &str = "__alforria_edit_custom__";
+/// A custom provider's option that removes it and its key.
+pub const REMOVE_CUSTOM_OPTION_VALUE: &str = "__alforria_remove_custom__";
+
+/// The custom provider `provider_id` (`GET /provider/custom`), if it is one.
+pub fn custom_provider<'a>(app: &'a App, provider_id: &str) -> Option<&'a Value> {
+    app.state
+        .sync
+        .custom_provider
+        .iter()
+        .find(|provider| provider["id"].as_str() == Some(provider_id))
+}
+
+/// Whether `provider_id` is a catalog provider — in the provider list and
+/// not one of the custom ones — so the `Other` prompt connects it as the
+/// list does instead of asking for a URL.
+pub fn catalog_provider(app: &App, provider_id: &str) -> bool {
+    let listed = app
+        .state
+        .sync
+        .provider_next
+        .get("all")
+        .and_then(Value::as_array)
+        .is_some_and(|all| all.iter().any(|p| p["id"].as_str() == Some(provider_id)));
+    listed && custom_provider(app, provider_id).is_none()
+}
+
+/// The custom-provider options of `Select auth method`: change the URL or
+/// models, or remove the provider (and its stored key with it).
+fn custom_options(app: &App, provider_id: &str) -> Vec<SelectOption> {
+    let Some(provider) = custom_provider(app, provider_id) else {
+        return Vec::new();
+    };
+    let models = provider["models"].as_array().map(Vec::len).unwrap_or(0);
+    vec![
+        SelectOption::new("Change URL or models")
+            .with_value(EDIT_CUSTOM_OPTION_VALUE)
+            .with_description(format!(
+                "{} · {models} model{}",
+                provider["baseURL"].as_str().unwrap_or_default(),
+                if models == 1 { "" } else { "s" }
+            )),
+        SelectOption::new("Remove custom provider").with_value(REMOVE_CUSTOM_OPTION_VALUE),
+    ]
+}
+
+/// The `Base URL` prompt's text.
+pub fn custom_url_description(app: &App, provider_id: &str) -> String {
+    let now = custom_provider(app, provider_id)
+        .and_then(|provider| provider["baseURL"].as_str())
+        .map(|url| format!(" Now {url}."))
+        .unwrap_or_default();
+    format!(
+        "The OpenAI-compatible endpoint for {provider_id}, usually ending in /v1 (Ollama: http://localhost:11434/v1, LM Studio: http://localhost:1234/v1).{now}"
+    )
+}
+
+/// The custom provider's `API key` prompt text.
+pub fn custom_key_description(app: &App, provider_id: &str) -> String {
+    let stored = custom_provider(app, provider_id).is_some_and(|provider| provider["key"] == true);
+    if stored {
+        "Stored on the server in auth.json. Leave empty to keep the stored key.".to_string()
+    } else {
+        "Stored on the server in auth.json. Leave empty if the endpoint needs none (local servers usually don't).".to_string()
+    }
+}
+
+/// `PUT /provider/custom/{id}` came back: say what was added, or ask for
+/// the model ids the server did not list. True when it was saved.
+pub fn custom_provider_saved(
+    app: &mut App,
+    provider_id: &str,
+    base_url: &str,
+    api_key: Option<String>,
+    result: anyhow::Result<crate::transport::api::CustomProviderSaved>,
+) -> bool {
+    use crate::transport::api::CustomProviderSaved;
+    match result {
+        Ok(CustomProviderSaved::Saved(provider)) => {
+            let name = provider["name"].as_str().unwrap_or(provider_id);
+            let models = provider["models"].as_array().map(Vec::len).unwrap_or(0);
+            app.show_toast(Toast {
+                title: None,
+                variant: ToastVariant::Success,
+                message: format!(
+                    "Saved {name} with {models} model{}",
+                    if models == 1 { "" } else { "s" }
+                ),
+                duration_ms: 5000,
+            });
+            true
+        }
+        Ok(CustomProviderSaved::NeedsModels(reason)) => {
+            super::open(
+                app,
+                PendingDialog::ProviderCustomModels {
+                    provider_id: provider_id.to_string(),
+                    base_url: base_url.to_string(),
+                    api_key,
+                    reason,
+                },
+            );
+            false
+        }
+        Err(error) => {
+            app.show_toast(Toast {
+                title: None,
+                variant: ToastVariant::Error,
+                message: format!("{error:#}"),
+                duration_ms: 5000,
+            });
+            false
+        }
+    }
+}
 
 /// Whether the provider is connected through an auth.json credential
 /// (`source: "api"` in `provider.list`).
