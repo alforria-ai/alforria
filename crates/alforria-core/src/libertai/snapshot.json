@@ -1,26 +1,6 @@
 {
   "models": [
     {
-      "id": "hermes-3-8b-tee",
-      "name": "Hermes 3 8B (TEE)",
-      "hf_id": "NousResearch/Hermes-3-Llama-3.1-8B",
-      "pricing": {
-        "text": {
-          "price_per_million_input_tokens": 0.15,
-          "price_per_million_output_tokens": 0.6
-        }
-      },
-      "capabilities": {
-        "text": {
-          "tee": true,
-          "vision": false,
-          "reasoning": false,
-          "context_window": 16000,
-          "function_calling": true
-        }
-      }
-    },
-    {
       "id": "qwen3.6-35b-a3b",
       "name": "Qwen3.6-35B-A3B",
       "hf_id": "Qwen/Qwen3.6-35B-A3B",
@@ -61,53 +41,34 @@
       }
     },
     {
-      "id": "qwen3.5-122b-a10b",
-      "name": "Qwen3.5-122B-A10B",
-      "hf_id": "Qwen/Qwen3.5-122B-A10B",
+      "id": "qwen3.8-27b-tee",
+      "name": "Qwen3.8-27B (TEE)",
+      "hf_id": "Qwen/Qwen3.8-27B-FP8",
       "pricing": {
         "text": {
-          "price_per_million_input_tokens": 0.25,
-          "price_per_million_output_tokens": 1.75
+          "price_per_million_input_tokens": 0.15,
+          "price_per_million_output_tokens": 0.5
         }
       },
       "capabilities": {
         "text": {
-          "tee": false,
-          "vision": true,
-          "reasoning": true,
-          "context_window": 262144,
-          "function_calling": true
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-flash",
-      "name": "DeepSeek V4 Flash",
-      "hf_id": "deepseek-ai/DeepSeek-V4-Flash",
-      "pricing": {
-        "text": {
-          "price_per_million_input_tokens": 0.25,
-          "price_per_million_output_tokens": 1.75
-        }
-      },
-      "capabilities": {
-        "text": {
-          "tee": false,
+          "tee": true,
           "vision": false,
           "reasoning": true,
-          "context_window": 200000,
+          "context_window": 1000000,
           "function_calling": true
         }
       }
     },
     {
-      "id": "deepseek-v4.1-flash",
-      "name": "DeepSeek V4.1 Flash",
+      "id": "deepseek-v4.1-flash-1017",
+      "name": "DeepSeek V4.1 Flash 1017",
       "hf_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "pricing": {
         "text": {
           "price_per_million_input_tokens": 0.25,
-          "price_per_million_output_tokens": 1.75
+          "price_per_million_output_tokens": 1.75,
+          "price_per_million_cached_input_tokens": 0.05
         }
       },
       "capabilities": {
@@ -273,14 +234,14 @@
       "description": "LiberClaw internal redirection"
     },
     {
-      "to": "qwen3.5-122b-a10b",
+      "to": "deepseek-v4.1-flash-1017-thinking",
       "from": "deep-claw",
       "type": "INTERNAL",
       "category": "text",
       "description": "LiberClaw internal redirection"
     },
     {
-      "to": "glm-5.3",
+      "to": "glm-5.3-flash-thinking",
       "from": "claw-large",
       "type": "INTERNAL",
       "category": "text",
@@ -327,6 +288,48 @@
       "type": "DEPRECATED",
       "category": "text",
       "description": "GLM 5.2 is deprecated, please move to a supported model"
+    },
+    {
+      "to": "qwen3.8-27b-tee",
+      "from": "hermes-3-8b-tee",
+      "type": "DEPRECATED",
+      "category": "text",
+      "description": "Hermes 3 8B (TEE) is deprecated, please move to a supported model"
+    },
+    {
+      "to": "deepseek-v4.1-flash-1017",
+      "from": "deepseek-v4-flash",
+      "type": "DEPRECATED",
+      "category": "text",
+      "description": "DeepSeek V4 Flash is deprecated, please move to a supported model"
+    },
+    {
+      "to": "deepseek-v4.1-flash-1017",
+      "from": "qwen3.5-122b-a10b",
+      "type": "DEPRECATED",
+      "category": "text",
+      "description": "Qwen3.5-122B-A10B is deprecated, please move to a supported model"
+    },
+    {
+      "to": "deepseek-v4.1-flash-1017-thinking",
+      "from": "coding-model",
+      "type": "INTERNAL",
+      "category": "text",
+      "description": "Coding model"
+    },
+    {
+      "to": "deepseek-v4.1-flash-1017-thinking",
+      "from": "deepseek-v4.1-flash",
+      "type": "DEPRECATED",
+      "category": "text",
+      "description": "DeepSeek V4.1 Flash now serves the 1017 update"
+    },
+    {
+      "to": "deepseek-v4.1-flash-1017-thinking",
+      "from": "deepseek-v4.1-flash-thinking",
+      "type": "DEPRECATED",
+      "category": "text",
+      "description": "DeepSeek V4.1 Flash now serves the 1017 update"
     }
   ]
 }

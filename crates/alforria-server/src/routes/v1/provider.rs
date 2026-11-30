@@ -45,12 +45,24 @@ fn sort_model_ids(ids: &mut [String]) {
 }
 
 /// `defaultModelIDs` (provider.ts:1137-1139): first model of the sorted list.
+/// The built-in `libertai` provider prefers its dynamic coding alias
+/// (`coding-model`) when the aggregate publishes one; the sorted fallback
+/// stays in place for every other provider and for an older catalog.
 pub fn default_model_ids(providers: &BTreeMap<String, Value>) -> Value {
     let mut out = serde_json::Map::new();
     for (id, provider) in providers {
         let Some(models) = provider["models"].as_object() else {
             continue;
         };
+        if id == alforria_core::libertai::LIBERTAI_PROVIDER_ID
+            && models.contains_key(alforria_core::libertai::DEFAULT_MODEL_ALIAS)
+        {
+            out.insert(
+                id.clone(),
+                json!(alforria_core::libertai::DEFAULT_MODEL_ALIAS),
+            );
+            continue;
+        }
         let mut ids: Vec<String> = models.keys().cloned().collect();
         sort_model_ids(&mut ids);
         if let Some(first) = ids.first() {
@@ -326,5 +338,33 @@ mod tests {
         providers.insert("anthropic".to_string(), provider);
         let ids = default_model_ids(&providers);
         assert_eq!(ids["anthropic"], "z-latest");
+    }
+
+    #[test]
+    fn default_model_ids_prefers_the_libertai_coding_alias() {
+        let coding = alforria_core::libertai::DEFAULT_MODEL_ALIAS;
+        let mut models = serde_json::Map::new();
+        for id in ["qwen3.8-27b-thinking", coding, "glm-5.3"] {
+            models.insert(id.to_string(), json!({"id": id}));
+        }
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            alforria_core::libertai::LIBERTAI_PROVIDER_ID.to_string(),
+            json!({ "models": models }),
+        );
+        let ids = default_model_ids(&providers);
+        assert_eq!(ids[alforria_core::libertai::LIBERTAI_PROVIDER_ID], coding);
+
+        // An older catalog without the alias keeps the sorted fallback.
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            alforria_core::libertai::LIBERTAI_PROVIDER_ID.to_string(),
+            json!({"models": {"glm-5.3": {"id": "glm-5.3"}, "qwen3.8-27b": {"id": "qwen3.8-27b"}}}),
+        );
+        let ids = default_model_ids(&providers);
+        assert_eq!(
+            ids[alforria_core::libertai::LIBERTAI_PROVIDER_ID],
+            "qwen3.8-27b"
+        );
     }
 }

@@ -464,6 +464,18 @@ impl RuntimeModels {
             .as_object()
             .map(|models| models.keys().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
+        // The built-in provider publishes a stable coding alias; follow it so
+        // a new session starts on the coding model the API currently serves.
+        if provider_id == alforria_core::libertai::LIBERTAI_PROVIDER_ID
+            && models
+                .iter()
+                .any(|id| id.as_str() == alforria_core::libertai::DEFAULT_MODEL_ALIAS)
+        {
+            return Ok((
+                provider_id,
+                alforria_core::libertai::DEFAULT_MODEL_ALIAS.to_string(),
+            ));
+        }
         let sorted = sort_model_ids(models);
         sorted
             .first()
