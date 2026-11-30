@@ -38,11 +38,7 @@ pub fn query_rows(
 ) -> Result<Vec<serde_json::Map<String, Value>>, String> {
     storage.with_connection(|conn| {
         let mut stmt = conn.prepare(query).map_err(|err| err.to_string())?;
-        let column_names: Vec<String> = stmt
-            .column_names()
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
+        let column_names: Vec<String> = stmt.column_names().map(|name| name.to_string()).collect();
         let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
         let mut out = Vec::new();
         loop {

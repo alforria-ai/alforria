@@ -57,7 +57,7 @@ tokio-util = "0.7"
 rust_decimal = "1"
 
 # Database
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # CLI & errors
 clap = { version = "4", features = ["derive"] }
