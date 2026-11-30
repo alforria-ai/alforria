@@ -980,7 +980,7 @@ mod tests {
             let bus = Arc::new(bus);
             let mut events = bus.subscribe("test.event");
             bus.storage
-                .with_connection(|connection| {
+                .with_connection_mut(|connection| {
                     connection.busy_handler(Some(|attempt| {
                         FIRST_BUSY.store(true, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(1));

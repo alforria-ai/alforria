@@ -273,9 +273,9 @@ mod tests {
                 // Additive indexes do not alter the upstream journal.
                 assert_eq!(
                     conn.query_row("SELECT COUNT(*) FROM migration", [], |row| row
-                        .get::<_, usize>(0))
+                        .get::<_, i64>(0))
                         .unwrap(),
-                    migration::MIGRATION_IDS.len()
+                    migration::MIGRATION_IDS.len() as i64
                 );
                 assert_eq!(
                     conn.query_row("SELECT data FROM message WHERE id = 'bad'", [], |row| {
