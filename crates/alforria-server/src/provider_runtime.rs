@@ -166,8 +166,9 @@ fn provider_suggestions(state: &ProviderState, provider_id: &str) -> Vec<String>
 
 struct Inner {
     /// The inputs the provider state is rebuilt from when credentials
-    /// change.
-    catalog: alforria_core::catalog::Providers,
+    /// change. Shared with every instance built from the same catalog
+    /// (`provider::shared_catalog`).
+    catalog: Arc<alforria_core::catalog::Providers>,
     config: alforria_core::config::schema::Config,
     /// The config as the host's own sources alone have it: with `config`,
     /// what `provider::in_use` is read from.
@@ -214,10 +215,17 @@ impl RuntimeModels {
         auth: Arc<dyn AuthStore>,
         paths: &alforria_core::GlobalPaths,
     ) -> Result<RuntimeModels, ServerError> {
-        let host_strings = alforria_core::config::HostStrings::collect([
-            &serde_json::to_value(&host_config.provider).unwrap_or_default(),
-            &serde_json::to_value(&catalog).unwrap_or_default(),
-        ]);
+        // The catalog's part is collected once per catalog, not per
+        // instance: serializing ~9000 models for it took longer than the
+        // rest of an instance's boot.
+        let shared = crate::provider::shared_catalog(&catalog);
+        drop(catalog);
+        let catalog = shared.providers.clone();
+        let host_strings = alforria_core::config::HostStrings::collect([&serde_json::to_value(
+            &host_config.provider,
+        )
+        .unwrap_or_default()])
+        .union(shared.host_strings());
         // Read the generation first: a change racing the build moves it
         // past the recorded one, and the next lookup rebuilds.
         let generation = auth.generation();

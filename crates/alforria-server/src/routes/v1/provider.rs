@@ -17,7 +17,7 @@ use alforria_core::config::schema::Config;
 
 use crate::error::{ApiError, ServerError};
 use crate::middleware::location::LocationContext;
-use crate::provider::{build_state, from_models_dev_provider, load_catalog};
+use crate::provider::{build_state, load_catalog};
 use crate::routes::v1::util::*;
 use crate::state::ServerContext;
 
@@ -48,7 +48,9 @@ fn sort_model_ids(ids: &mut [String]) {
 /// The built-in `libertai` provider prefers its dynamic coding alias
 /// (`coding-model`) when the aggregate publishes one; the sorted fallback
 /// stays in place for every other provider and for an older catalog.
-pub fn default_model_ids(providers: &BTreeMap<String, Value>) -> Value {
+pub fn default_model_ids<'a>(
+    providers: impl IntoIterator<Item = (&'a String, &'a Value)>,
+) -> Value {
     let mut out = serde_json::Map::new();
     for (id, provider) in providers {
         let Some(models) = provider["models"].as_object() else {
@@ -76,38 +78,6 @@ pub fn default_model_ids(providers: &BTreeMap<String, Value>) -> Value {
 // provider sets (`handlers/provider.ts:44-89`)
 // ---------------------------------------------------------------------------
 
-/// The catalog providers filtered by the config enabled/disabled lists
-/// (`handlers/provider.ts:50-58`), mapped through `fromModelsDevProvider`.
-fn filtered_catalog(
-    ctx: &ServerContext,
-    config: &Config,
-) -> Result<BTreeMap<String, Value>, ServerError> {
-    let catalog = load_catalog(&ctx.catalog)?;
-    let disabled: Vec<&str> = config
-        .disabled_providers
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    let enabled: Option<Vec<&str>> = config
-        .enabled_providers
-        .as_ref()
-        .map(|ids| ids.iter().map(String::as_str).collect());
-    let mut out = BTreeMap::new();
-    for (id, provider) in &catalog {
-        if let Some(enabled) = &enabled {
-            if !enabled.contains(&id.as_str()) {
-                continue;
-            }
-        }
-        if disabled.contains(&id.as_str()) {
-            continue;
-        }
-        out.insert(id.clone(), from_models_dev_provider(provider));
-    }
-    Ok(out)
-}
-
 /// The connected providers — the `Provider.Service` state
 /// (`provider.list()`, provider.ts:1732) with the env/api `source`/`key`
 /// merging (M7.7).
@@ -120,25 +90,53 @@ fn connected_providers(
     Ok(state.providers)
 }
 
-/// `list` result (`handlers/provider.ts:59-89`) — `{all, default,
-/// connected}`.
-pub fn list_result(ctx: &ServerContext, config: &Config) -> Result<serde_json::Value, ServerError> {
-    let filtered = filtered_catalog(ctx, config)?;
-    let connected = connected_providers(ctx, config)?;
-    let mut providers = filtered;
-    for (id, value) in &connected {
-        providers.insert(id.clone(), value.clone());
-    }
-    let connected_ids: Vec<String> = providers
-        .keys()
-        .filter(|id| connected.contains_key(*id) || ctx.auth_store.has(id.as_str()))
-        .cloned()
+/// The `list` body (`handlers/provider.ts:59-89`) — `{all, default,
+/// connected}`: the catalog providers the config's enabled/disabled lists
+/// keep (`fromModelsDevProvider`), with the connected ones in their place.
+///
+/// Serialized from the shared catalog by reference: the catalog has
+/// thousands of models, and converting or copying them per request cost
+/// most of a second.
+fn list_response(ctx: &ServerContext, config: &Config) -> Result<Response, ServerError> {
+    let catalog = load_catalog(&ctx.catalog)?;
+    let shared = crate::provider::shared_catalog(&catalog);
+    let connected = build_state(&catalog, config, ctx.auth_store.as_ref())?.providers;
+    let disabled: Vec<&str> = config
+        .disabled_providers
+        .iter()
+        .flatten()
+        .map(String::as_str)
         .collect();
-    let all: Vec<&Value> = providers.values().collect();
-    Ok(json!({
-        "all": all,
-        "default": default_model_ids(&providers),
-        "connected": connected_ids,
+    let enabled: Option<Vec<&str>> = config
+        .enabled_providers
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect());
+    let mut providers: BTreeMap<&String, &Value> = shared
+        .converted
+        .iter()
+        .filter(|(id, _)| {
+            enabled
+                .as_ref()
+                .is_none_or(|enabled| enabled.contains(&id.as_str()))
+                && !disabled.contains(&id.as_str())
+        })
+        .collect();
+    providers.extend(connected.iter());
+    let connected_ids: Vec<&String> = providers
+        .keys()
+        .filter(|id| connected.contains_key(id.as_str()) || ctx.auth_store.has(id.as_str()))
+        .copied()
+        .collect();
+    #[derive(serde::Serialize)]
+    struct Body<'a> {
+        all: Vec<&'a Value>,
+        default: Value,
+        connected: Vec<&'a String>,
+    }
+    Ok(json_ok(&Body {
+        all: providers.values().copied().collect(),
+        default: default_model_ids(providers.iter().map(|(id, value)| (*id, *value))),
+        connected: connected_ids,
     }))
 }
 
@@ -166,7 +164,7 @@ pub async fn list(
     axum::Extension(location): axum::Extension<LocationContext>,
 ) -> Result<Response, ServerError> {
     let config = load_config(&ctx.paths, &location.directory)?;
-    Ok(json_ok(list_result(&ctx, &config)?))
+    list_response(&ctx, &config)
 }
 
 /// `auth` (`handlers/provider.ts:90-92`) — `ProviderAuth.Service.methods()`.

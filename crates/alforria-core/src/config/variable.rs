@@ -322,6 +322,13 @@ impl HostStrings {
         self.0.contains(text)
     }
 
+    /// These strings and `other`'s: a set collected once (the catalog's)
+    /// joined to one collected per caller (a config's).
+    pub fn union(mut self, other: &HostStrings) -> HostStrings {
+        self.0.extend(other.0.iter().cloned());
+        self
+    }
+
     /// Expand `${VAR}` in `text` if the host wrote it, under `allowed` (the
     /// host's own rule). A string of any other origin is returned as it is:
     /// nothing in it is expanded. So is the host's own when it names a

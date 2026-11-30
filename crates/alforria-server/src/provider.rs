@@ -4,6 +4,7 @@
 //! runtime model resolution the engine prompts resolve through (M7.7).
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde_json::{json, Value};
 
@@ -283,8 +284,115 @@ pub fn from_models_dev_provider(provider: &CatalogProvider) -> Value {
 /// (the connected subset, provider.ts:1408).
 #[derive(Default)]
 pub struct ProviderState {
-    pub database: BTreeMap<String, Value>,
+    pub database: Database,
     pub providers: BTreeMap<String, Value>,
+}
+
+/// `database` (provider.ts:1408): the catalog in its
+/// `fromModelsDevProvider` form — shared by every instance of the process
+/// ([`shared_catalog`]), never copied — with the providers a config
+/// extends kept on top of it.
+#[derive(Default)]
+pub struct Database {
+    base: Arc<BTreeMap<String, Value>>,
+    overlay: BTreeMap<String, Value>,
+}
+
+impl Database {
+    fn over(base: Arc<BTreeMap<String, Value>>) -> Database {
+        Database {
+            base,
+            overlay: BTreeMap::new(),
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Value> {
+        self.overlay.get(id).or_else(|| self.base.get(id))
+    }
+
+    pub fn insert(&mut self, id: String, provider: Value) {
+        self.overlay.insert(id, provider);
+    }
+
+    /// Every provider, by id: a config's entry in place of the catalog's.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let mut merged: BTreeMap<&String, &Value> = self.base.iter().collect();
+        merged.extend(self.overlay.iter());
+        merged.into_iter()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.iter().map(|(id, _)| id)
+    }
+}
+
+/// One catalog as the whole process shares it: the providers, their
+/// `fromModelsDevProvider` form, and the `${` strings they hold.
+///
+/// The catalog has thousands of models (models.dev lists ~9000), and the
+/// conversion costs a few hundred milliseconds and ~100 MB. Every
+/// instance's provider state and every `GET /provider` used to redo it and
+/// keep their own copy; they now share one per distinct catalog.
+pub struct SharedCatalog {
+    pub providers: Arc<catalog::Providers>,
+    pub converted: Arc<BTreeMap<String, Value>>,
+    host_strings: OnceLock<alforria_core::config::HostStrings>,
+}
+
+impl SharedCatalog {
+    /// The catalog's strings holding a `${` (`HostStrings::collect`).
+    pub fn host_strings(&self) -> &alforria_core::config::HostStrings {
+        self.host_strings.get_or_init(|| {
+            alforria_core::config::HostStrings::collect([
+                &serde_json::to_value(&*self.providers).unwrap_or_default()
+            ])
+        })
+    }
+}
+
+/// How many distinct catalogs are kept: the current one, the one an older
+/// instance was built from before a refresh, and a few for tests that
+/// bring their own.
+const SHARED_CATALOGS: usize = 4;
+
+/// The [`SharedCatalog`] equal to `catalog`, converting it on first sight.
+/// Catalogs are matched by value: the catalog service hands out a fresh
+/// clone on every read, and a refresh that changes anything — a price, a
+/// model — gets an entry of its own.
+pub fn shared_catalog(catalog: &catalog::Providers) -> Arc<SharedCatalog> {
+    static MEMO: Mutex<Vec<Arc<SharedCatalog>>> = Mutex::new(Vec::new());
+    {
+        let mut memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
+        // The same allocation first (an instance rebuilding from the
+        // catalog it was handed), then by value.
+        if let Some(index) = memo
+            .iter()
+            .position(|shared| std::ptr::eq(&*shared.providers, catalog))
+            .or_else(|| memo.iter().position(|shared| *shared.providers == *catalog))
+        {
+            let shared = memo.remove(index);
+            memo.push(shared.clone());
+            return shared;
+        }
+    }
+    // Converted outside the lock: a racing caller may convert the same
+    // catalog too, and both results are equal.
+    let shared = Arc::new(SharedCatalog {
+        providers: Arc::new(catalog.clone()),
+        converted: Arc::new(
+            catalog
+                .iter()
+                .map(|(id, provider)| (id.clone(), from_models_dev_provider(provider)))
+                .collect(),
+        ),
+        host_strings: OnceLock::new(),
+    });
+    let mut memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
+    memo.push(shared.clone());
+    if memo.len() > SHARED_CATALOGS {
+        memo.remove(0);
+    }
+    shared
 }
 
 /// `mergeProvider` (provider.ts:1427-1438) — deep-merge into the connected
@@ -567,12 +675,10 @@ pub fn build_state(
     config: &Config,
     auth: &dyn AuthStore,
 ) -> Result<ProviderState, ServerError> {
-    let mut state = ProviderState::default();
-    for (id, provider) in catalog {
-        state
-            .database
-            .insert(id.clone(), from_models_dev_provider(provider));
-    }
+    let mut state = ProviderState {
+        database: Database::over(shared_catalog(catalog).converted.clone()),
+        providers: BTreeMap::new(),
+    };
 
     let disabled = |id: &str| {
         config
@@ -617,25 +723,28 @@ pub fn build_state(
         state.database.insert(provider_id.clone(), parsed);
     }
 
-    // load env (provider.ts:1583-1593)
-    let env_entries: Vec<(String, Value)> = state
+    // load env (provider.ts:1583-1593) — each provider's variables only:
+    // the entries themselves are merged from the database when one is set.
+    let env_entries: Vec<(String, Vec<String>)> = state
         .database
         .iter()
         .filter(|(id, _)| !disabled(id))
-        .map(|(id, provider)| (id.clone(), provider.clone()))
+        .map(|(id, provider)| {
+            let env = provider
+                .get("env")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            (id.clone(), env)
+        })
         .collect();
-    for (id, provider) in env_entries {
-        let env: Vec<String> = provider
-            .get("env")
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
+    for (id, env) in env_entries {
         let Some(api_key) = env_key(&env) else {
             continue;
         };
@@ -923,6 +1032,59 @@ mod tests {
         fn all(&self) -> Result<BTreeMap<String, Value>, ServerError> {
             Ok(BTreeMap::new())
         }
+    }
+
+    #[test]
+    fn equal_catalogs_share_one_conversion_and_a_change_gets_its_own() {
+        let mut catalog = catalog::Providers::new();
+        let mut provider = catalog_provider();
+        provider.id = "shared-probe".to_string();
+        catalog.insert(provider.id.clone(), provider);
+        let first = shared_catalog(&catalog);
+        // A fresh clone with the same content (what every catalog read
+        // hands out) is the same conversion.
+        let again = shared_catalog(&catalog.clone());
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(Arc::ptr_eq(&first.converted, &again.converted));
+
+        let mut changed = catalog.clone();
+        changed.get_mut("shared-probe").unwrap().name = "Renamed".to_string();
+        let other = shared_catalog(&changed);
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert_eq!(other.converted["shared-probe"]["name"], "Renamed");
+        assert_eq!(first.converted["shared-probe"]["name"], "Example");
+    }
+
+    #[test]
+    fn a_config_provider_overlays_the_shared_catalog_without_changing_it() {
+        let mut catalog = catalog::Providers::new();
+        let mut provider = catalog_provider();
+        provider.id = "overlay-probe".to_string();
+        catalog.insert(provider.id.clone(), provider);
+        let config: Config = serde_json::from_value(json!({
+            "provider": {"overlay-probe": {"name": "From config", "options": {"apiKey": "k"}}}
+        }))
+        .unwrap();
+        let state = build_state(&catalog, &config, &EmptyAuth).unwrap();
+        assert_eq!(
+            state.database.get("overlay-probe").unwrap()["name"],
+            "From config"
+        );
+        assert_eq!(state.providers["overlay-probe"]["name"], "From config");
+        // Every other build still sees the catalog's own entry.
+        let shared = shared_catalog(&catalog);
+        assert_eq!(shared.converted["overlay-probe"]["name"], "Example");
+        let plain = build_state(
+            &catalog,
+            &serde_json::from_value::<Config>(json!({})).unwrap(),
+            &EmptyAuth,
+        )
+        .unwrap();
+        assert_eq!(
+            plain.database.get("overlay-probe").unwrap()["name"],
+            "Example"
+        );
+        assert_eq!(plain.database.keys().count(), 1);
     }
 
     #[test]
