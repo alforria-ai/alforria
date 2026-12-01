@@ -7,8 +7,22 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-01
+
 ### Added
 
+- Custom providers: an OpenAI-compatible endpoint the catalog does not list
+  (a local Ollama, vLLM or LM Studio server, a gateway, a hosted API) can be
+  added from the CLI (`alforria providers add [id] --base-url … [--api-key …]
+  [-m model]`, `alforria providers remove <id>`), from the web UI (Settings →
+  Providers → Add provider) and from the TUI (`Other` in the provider list).
+  The models are read from `{baseURL}/models`, or typed when the endpoint
+  lists none. The provider is written to the global config as
+  `provider.<id>`, and its API key goes to `auth.json`, never the config.
+- The built-in `libertai` provider merges the live `/v1/models` list over its
+  pricing aggregate, so models added since the aggregate was written are
+  offered too, and new sessions on it start on `coding-model`, the alias the
+  API publishes for coding agents.
 - MCP tool calls carry the engine's context in `params._meta.alforria`:
   `sessionID`, `turnID` (the user message that started the turn), `messageID`,
   `callID`, `agent` and `directory`. A product bridge can pin a channel tool
@@ -260,6 +274,19 @@ pre-1.0, so minor releases may include breaking changes.
 
 ### Fixed
 
+- The server converted the whole model catalog (some 9,000 models with
+  LibertAI's) for every project it loaded and for every provider list: each
+  project held about 110 MB and `GET /provider` took close to a second, and
+  saving a setting, which reloads every project at once, could take the
+  server past 10 GB. The catalog is now converted once per process and
+  shared.
+- A subagent inherited its parent agent's deny rules as rules of its own,
+  read after the agent's, so the policy's exceptions were lost: under
+  `bash: {"*": "deny", "nb-sandbox *": "allow"}` a subagent could not run
+  the one command the host allows. It is now held under its parent agent's
+  policy as a ceiling, which only narrows. An "always" answer to one of its
+  asks counts as the parent agent's would, so it is not asked the same
+  thing again; a deny in the parent's policy is never lifted.
 - `lsp: false` now disables the language-server service instead of loading the
   built-in servers (`Some(Boolean(false))` was treated as "some LSP config").
 - A top-level prompt or trigger turn with no explicit `agent` keeps the
@@ -948,6 +975,10 @@ memory is configured.
   Git packs snapshots but keeps undo points without a time or size limit.
   Recovery backups left after a failed rollback stay outside future captures.
 
+### Security
+
+- The bundled SQLite is updated (rusqlite 0.41) for CVE-2026-119375.
+
 ## [0.4.4] - 2026-11-13
 
 ### Fixed
@@ -1221,7 +1252,8 @@ First release.
 - The Rust workspace: schema, LLM, core, server, TUI, embedded UI, and CLI
   crates.
 
-[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/alforria-ai/alforria/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/alforria-ai/alforria/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/alforria-ai/alforria/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/alforria-ai/alforria/compare/v0.4.1...v0.4.2
