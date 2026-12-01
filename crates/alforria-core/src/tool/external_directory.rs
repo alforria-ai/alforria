@@ -33,7 +33,8 @@ fn fs_contains(parent: &Path, child: &Path) -> bool {
 
 /// Where `path` really is: symlinks resolved through the longest part of it
 /// that exists, the rest appended as written. A link whose target is missing
-/// is followed too, since a write through it creates the target.
+/// is followed too, since a write through it creates the target. Spelled
+/// without Windows' `\\?\` prefix, like the instance's directory.
 pub fn real_path(path: &Path) -> std::path::PathBuf {
     let mut current = crate::git::lexical_normalize(path);
     // Bounds a symlink loop.
@@ -42,7 +43,10 @@ pub fn real_path(path: &Path) -> std::path::PathBuf {
         let mut probe = current.clone();
         let dangling = loop {
             if let Ok(real) = std::fs::canonicalize(&probe) {
-                let mut out = real;
+                // Without Windows' `\\?\` prefix: the instance's directory
+                // is spelled without it, and `C:\x` would not contain
+                // `\\?\C:\x\y`.
+                let mut out = crate::filesystem::strip_verbatim(real);
                 out.extend(tail.iter().rev());
                 return out;
             }
