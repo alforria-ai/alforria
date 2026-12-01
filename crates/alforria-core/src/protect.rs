@@ -141,6 +141,17 @@ use crate::project_files::is_loader_path;
 /// would be relative to cannot be known. Any I/O error other than "not
 /// found" is an error too. Callers that decide something treat an error as
 /// the protected answer.
+///
+/// On Windows the system reads a name differently, and so does this:
+/// Win32 folds `.` and `..` out of a spelling lexically before the
+/// filesystem sees it, a `\\?\` spelling names the same place as its plain
+/// form, and one place has many spellings (an 8.3 short name such as
+/// `RUNNER~1`, any case). So the spelling is folded first, and the result
+/// is given the one spelling the system reports for the place
+/// ([`final_spelling`]): what exists of it in long names and stored case.
+/// Without that, two spellings of one directory compared unequal — an
+/// allowed directory was refused, and a protected location written under a
+/// short name was not recognised.
 pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -150,6 +161,8 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
     } else {
         std::env::current_dir()?.join(path)
     };
+    #[cfg(windows)]
+    let absolute = crate::git::lexical_normalize(&crate::filesystem::strip_verbatim(absolute));
     let invalid = |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
     let mut out = PathBuf::new();
     let mut pending: VecDeque<OsString> = VecDeque::new();
@@ -221,7 +234,37 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
+    #[cfg(windows)]
+    let out = final_spelling(out);
     Ok(out)
+}
+
+/// The spelling Windows reports for a place [`resolve_path`] walked to: the
+/// longest part of it that exists, as `canonicalize` names it (long names,
+/// stored case, no `\\?\`), then the rest as spelled. The walk has already
+/// followed the links, so this changes how the place is written, not which
+/// place it is — except for a reparse point the walk did not take for a
+/// link, which it follows to where the system would go.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn final_spelling(path: PathBuf) -> PathBuf {
+    let mut existing = path.as_path();
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            let mut out = crate::filesystem::strip_verbatim(real);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                existing = parent;
+            }
+            _ => return path.clone(),
+        }
+    }
 }
 
 /// The kernel's limit on symlinks followed in one resolution.
@@ -1353,6 +1396,27 @@ mod tests {
             .protected
             .guards(&project.join("to-data/auth.json"))
             .is_some());
+    }
+
+    /// `final_spelling` (Windows' half of `resolve_path`): what exists is
+    /// named as the system names it, the rest is kept as spelled.
+    #[test]
+    fn the_final_spelling_names_what_exists_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = crate::filesystem::strip_verbatim(std::fs::canonicalize(dir.path()).unwrap());
+        std::fs::create_dir_all(real.join("a/b")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(real.join("a"), real.join("link")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            final_spelling(real.join("link/b/new/file.txt")),
+            real.join("a/b/new/file.txt")
+        );
+        assert_eq!(
+            final_spelling(real.join("a/b/new/file.txt")),
+            real.join("a/b/new/file.txt")
+        );
+        assert_eq!(final_spelling(real.join("a")), real.join("a"));
     }
 
     /// The resolver against the operating system. Over a tree with

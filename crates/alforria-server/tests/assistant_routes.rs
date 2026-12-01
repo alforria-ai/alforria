@@ -193,6 +193,9 @@ fn fixture(answer: &str, config: Value) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
+    // As the server names it (a temporary path can be spelled with a short
+    // name on Windows: `RUNNER~1`).
+    let repo = alforria_core::filesystem::strip_verbatim(std::fs::canonicalize(&repo).unwrap());
     // Independent of the runner's XDG variables: this writes a config file.
     let paths = alforria_core::GlobalPaths::resolve_with(dir.path().to_path_buf(), |_| None);
     // Triggers are only read from the user's own config.

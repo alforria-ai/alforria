@@ -285,8 +285,10 @@ pub fn fixture_with(
     scripts: Vec<Script>,
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    // Canonical, so directories compare equal to what the server resolves.
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // Canonical, so directories compare equal to what the server resolves
+    // (without Windows' `\\?\` prefix, which the server does not report).
+    let root =
+        alforria_core::filesystem::strip_verbatim(std::fs::canonicalize(dir.path()).unwrap());
     let dirs = Dirs {
         repo: root.join("repo"),
         other: root.join("other"),
