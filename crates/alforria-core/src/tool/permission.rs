@@ -91,6 +91,11 @@ pub struct Ceiling {
     /// creator's bounds and the outside-input ceiling are not the
     /// session's to widen.
     pub sealed: bool,
+    /// For a sealed ceiling whose `ask` a standing approval answers
+    /// ([`Policy::with_answerable_ceiling`]): the approvals read so far.
+    /// `None`: no approval reaches it. A `deny` in it stays a deny
+    /// whatever was approved.
+    pub approvals: Option<Ruleset>,
 }
 
 /// What an agent may do: the rules as every config wrote them, and the
@@ -138,6 +143,7 @@ impl Policy {
                 name: name.to_string(),
                 rules,
                 sealed: false,
+                approvals: None,
             });
         }
         self
@@ -152,9 +158,31 @@ impl Policy {
             name: name.to_string(),
             rules,
             sealed: true,
+            approvals: None,
         };
         if !self.ceilings.contains(&sealed) {
             self.ceilings.push(sealed);
+        }
+        self
+    }
+
+    /// A sealed ceiling whose `ask` is a question a standing approval
+    /// answers. A subagent is held under its parent agent's policy
+    /// (`session::task_ops::PARENT_AGENT_CEILING`): that agent, asked
+    /// the same thing, is allowed what the operator answered "always" to,
+    /// so the subagent is too — otherwise every one of its asks a ceiling
+    /// `ask` covers (`external_directory`, a `.env` read) is asked again
+    /// however it was answered. The session's own rules still do not
+    /// reach it, and a `deny` in it is never lifted.
+    pub fn with_answerable_ceiling(mut self, name: &str, rules: Ruleset) -> Policy {
+        let ceiling = Ceiling {
+            name: name.to_string(),
+            rules,
+            sealed: true,
+            approvals: Some(Vec::new()),
+        };
+        if !self.ceilings.contains(&ceiling) {
+            self.ceilings.push(ceiling);
         }
         self
     }
@@ -191,16 +219,27 @@ impl Policy {
         ceilings
             .readings()
             .fold(self.extended(own), |policy, (name, reading)| {
-                policy.with_sealed_ceiling(name, reading.clone())
+                if name == crate::session::task_ops::PARENT_AGENT_CEILING {
+                    policy.with_answerable_ceiling(name, reading.clone())
+                } else {
+                    policy.with_sealed_ceiling(name, reading.clone())
+                }
             })
     }
 
     /// This policy followed by the project's standing approvals (answers
     /// of "always" to earlier asks). They count in every reading but a
-    /// sealed ceiling's. Not for a session's rules: those go through
-    /// [`Policy::for_session`].
+    /// sealed ceiling's, and answer an answerable one's `ask`
+    /// ([`Policy::with_answerable_ceiling`]). Not for a session's rules:
+    /// those go through [`Policy::for_session`].
     pub fn with_approvals(&self, approved: &Ruleset) -> Policy {
-        self.extended(approved)
+        let mut policy = self.extended(approved);
+        for ceiling in &mut policy.ceilings {
+            if let Some(approvals) = &mut ceiling.approvals {
+                approvals.extend(approved.iter().cloned());
+            }
+        }
+        policy
     }
 
     /// The tools of `tools` that this policy, read with `session` rules
@@ -253,7 +292,14 @@ impl Policy {
                     && wildcard_match(pattern, &rule.pattern)
             });
             if let Some(capped) = capped {
-                if strictness(capped.action) > strictness(answer.action) {
+                // An ask the operator already answered "always" to is no
+                // longer a question; a deny is not one to begin with.
+                let answered = capped.action == PermissionV1Action::Ask
+                    && ceiling.approvals.as_ref().is_some_and(|approvals| {
+                        last_match(permission, pattern, approvals.iter()).action
+                            == PermissionV1Action::Allow
+                    });
+                if !answered && strictness(capped.action) > strictness(answer.action) {
                     answer = capped.clone();
                 }
             }

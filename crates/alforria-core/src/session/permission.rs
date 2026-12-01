@@ -1212,6 +1212,65 @@ mod tests {
         again.await.unwrap().unwrap();
     }
 
+    /// A subagent under its parent agent's policy (the parent-agent
+    /// ceiling, which asks about `external_directory`) asked about the
+    /// same directory again after every "always": the approval was stored
+    /// but the sealed ceiling's `ask` outranked it. Answered "always", the
+    /// same ask now goes through, and the session's other pending ask for
+    /// that directory is released with it.
+    #[tokio::test]
+    async fn always_answers_a_subagents_ask_for_good() {
+        use crate::tool::permission::Policy;
+        let events = bus();
+        let service = Arc::new(PermissionService::new(Arc::clone(&events)));
+        let mut asked = events.subscribe("permission.asked");
+        let policy = Policy::plain(vec![rule("*", "*", PermissionV1Action::Allow)])
+            .with_answerable_ceiling(
+                crate::session::task_ops::PARENT_AGENT_CEILING,
+                vec![
+                    rule("*", "*", PermissionV1Action::Allow),
+                    rule("external_directory", "*", PermissionV1Action::Ask),
+                ],
+            );
+        let ask = |id: &str| {
+            let service = Arc::clone(&service);
+            let policy = policy.clone();
+            let input = PermissionV1AskInput {
+                permission: "external_directory".to_string(),
+                patterns: vec!["/opt/cuda/*".to_string()],
+                always: vec!["/opt/cuda/*".to_string()],
+                ..ask_input(Some(id))
+            };
+            tokio::spawn(async move { service.ask_policy(input, &policy).await })
+        };
+        let first = ask("per_1");
+        recv(&mut asked, "permission.asked").await;
+        let second = ask("per_2");
+        recv(&mut asked, "permission.asked").await;
+        service
+            .reply(PermissionV1ReplyInput {
+                request_id: "per_1".to_string(),
+                reply: PermissionV1Reply::Always,
+                message: None,
+            })
+            .unwrap();
+        first.await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), second)
+            .await
+            .expect("released by the approval")
+            .unwrap()
+            .unwrap();
+        assert!(service.list().is_empty());
+
+        // Asked again, it is not asked.
+        tokio::time::timeout(std::time::Duration::from_secs(5), ask("per_3"))
+            .await
+            .expect("resolved without an answer")
+            .unwrap()
+            .unwrap();
+        assert!(service.list().is_empty());
+    }
+
     #[tokio::test]
     async fn reply_always_keeps_other_session_pending() {
         let events = bus();

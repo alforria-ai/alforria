@@ -529,7 +529,9 @@ impl SessionMarks {
 /// readings of the rules that cap whatever policy is in force when a turn
 /// runs ([`SessionStore::bounded`]). Server-owned, inherited by children and
 /// forks, and sealed: a session's own rules and standing approvals do not
-/// reach it (`tool::permission::Ceiling::sealed`).
+/// reach it (`tool::permission::Ceiling::sealed`) — except that a standing
+/// approval answers an `ask` in the parent-agent ceiling
+/// (`Policy::with_answerable_ceiling`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCeiling {
     /// `trigger::rules::CREATOR_CEILING`, `trigger::rules::OUTSIDE_CEILING`.
@@ -3099,6 +3101,95 @@ mod integration_tests {
         assert_eq!(sessions.marks(&fork.id).unwrap(), SessionMarks::ALL);
         assert_eq!(sessions.ceilings(&fork.id).unwrap(), vec![ceiling]);
         assert!(sessions.is_restricted(&fork.id).unwrap());
+    }
+
+    /// A subagent is held under its parent agent's policy, and that agent
+    /// is allowed what the operator answered "always" to: a standing
+    /// approval answers an `ask` in the parent-agent ceiling, so the
+    /// subagent is not asked the same thing again and again. It never
+    /// lifts a `deny` there, nor anything another sealed ceiling holds.
+    #[test]
+    fn a_standing_approval_answers_the_parent_agents_ask_and_nothing_more() {
+        use crate::tool::permission::Policy;
+        use alforria_schema::permission_v1::{PermissionV1Action, PermissionV1Rule};
+        let rule = |permission: &str, pattern: &str, action| PermissionV1Rule {
+            permission: permission.to_string(),
+            pattern: pattern.to_string(),
+            action,
+        };
+        let dir = crate::storage::test_support::TempDir::new("store-parent-agent-approval");
+        let services = services(dir.path());
+        insert_project(&services, "proj_01");
+        let sessions = &services.sessions;
+        let child = sessions
+            .create(&ctx("proj_01"), &Default::default())
+            .unwrap();
+        sessions
+            .set_ceiling(
+                &child.id,
+                &SessionCeiling {
+                    name: crate::session::task_ops::PARENT_AGENT_CEILING.to_string(),
+                    readings: vec![vec![
+                        rule("*", "*", PermissionV1Action::Allow),
+                        rule("external_directory", "*", PermissionV1Action::Ask),
+                        rule("edit", "*", PermissionV1Action::Deny),
+                    ]],
+                },
+            )
+            .unwrap();
+        let agent = Policy::plain(vec![rule("*", "*", PermissionV1Action::Allow)]);
+        let approved = vec![
+            rule(
+                "external_directory",
+                "/opt/cuda/*",
+                PermissionV1Action::Allow,
+            ),
+            rule("edit", "*", PermissionV1Action::Allow),
+        ];
+        let decide = |policy: &Policy, permission: &str, pattern: &str| {
+            policy.evaluate(permission, pattern).action
+        };
+
+        let policy = sessions.policy(&child.id, &agent);
+        assert_eq!(
+            decide(&policy, "external_directory", "/opt/cuda/*"),
+            PermissionV1Action::Ask,
+            "nothing approved yet"
+        );
+        let approving = policy.with_approvals(&approved);
+        assert_eq!(
+            decide(&approving, "external_directory", "/opt/cuda/*"),
+            PermissionV1Action::Allow
+        );
+        assert_eq!(
+            decide(&approving, "external_directory", "/srv/models/*"),
+            PermissionV1Action::Ask,
+            "only what was approved"
+        );
+        assert_eq!(
+            decide(&approving, "edit", "src/main.rs"),
+            PermissionV1Action::Deny,
+            "a deny stays a deny"
+        );
+
+        // Another sealed ceiling that asks still asks.
+        sessions
+            .set_ceiling(
+                &child.id,
+                &SessionCeiling {
+                    name: crate::trigger::rules::CREATOR_CEILING.to_string(),
+                    readings: vec![vec![
+                        rule("*", "*", PermissionV1Action::Allow),
+                        rule("external_directory", "*", PermissionV1Action::Ask),
+                    ]],
+                },
+            )
+            .unwrap();
+        let approving = sessions.policy(&child.id, &agent).with_approvals(&approved);
+        assert_eq!(
+            decide(&approving, "external_directory", "/opt/cuda/*"),
+            PermissionV1Action::Ask
+        );
     }
 
     /// The two marks a session can carry are independent, and each is
