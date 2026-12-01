@@ -2029,7 +2029,11 @@ mod tests {
         );
         let out = captured.stderr();
         assert!(out.contains("Custom providers"), "{out:?}");
-        assert!(out.contains("~/config/opencode.jsonc"), "{out:?}");
+        let shown = format!(
+            "~{sep}config{sep}opencode.jsonc",
+            sep = std::path::MAIN_SEPARATOR
+        );
+        assert!(out.contains(&shown), "{out:?}");
         assert!(out.contains("http://localhost:8000/v1 · 2 models"), "{out}");
 
         // Removing it drops the entry and the key.
