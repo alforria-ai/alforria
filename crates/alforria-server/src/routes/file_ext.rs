@@ -940,6 +940,15 @@ fn upload_target(location: &LocationContext, path: &str) -> Result<PathBuf, File
 /// is in through that root's handle (`beneath::open_beneath`) — a link put
 /// in the way after the judgement that leads out is a refusal, not
 /// another file. Without waiting on a FIFO.
+/// Whether `resolved` is a directory inside one of the project's roots —
+/// asked only of a path [`open_judged`] would open.
+fn is_project_directory(location: &LocationContext, resolved: &Path) -> bool {
+    crate::confine::project_roots(location)
+        .iter()
+        .any(|root| resolved.starts_with(root))
+        && std::fs::symlink_metadata(resolved).is_ok_and(|meta| meta.is_dir())
+}
+
 pub(crate) fn open_judged(
     location: &LocationContext,
     resolved: &Path,
@@ -1203,6 +1212,12 @@ async fn raw(
         .unwrap_or_else(|join| Err(std::io::Error::other(join.to_string())))
     };
     let (handle, metadata) = opened.map_err(|err| match err.kind() {
+        // Windows will not open a directory as a file: it answers "access
+        // denied". A directory of the project is not a file, as elsewhere;
+        // nothing is said of a path outside it.
+        std::io::ErrorKind::PermissionDenied if is_project_directory(&location, &file) => {
+            bad_request("not a file")
+        }
         std::io::ErrorKind::PermissionDenied => {
             forbidden(format!("the file cannot be read: {err}"))
         }
@@ -1568,10 +1583,17 @@ async fn upload(
         json!({ "file": target.display().to_string() }),
         alforria_core::event::bus::PublishOptions::default(),
     );
-    // Display only: the path the response names, relative when it can be.
+    // Display only: the path the response names, relative when it can be,
+    // with `/` between its parts on every platform (as it was sent).
     let relative = target
         .strip_prefix(alforria_core::protect::resolve(&location.directory))
-        .map(|relative| relative.display().to_string())
+        .map(|relative| {
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
         .unwrap_or_else(|_| target.display().to_string());
     let mut response = Json(json!({
         "path": relative,

@@ -374,7 +374,8 @@ mod tests {
     #[test]
     fn resolution_lands_where_the_kernel_does() {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root =
+            alforria_core::filesystem::strip_verbatim(std::fs::canonicalize(dir.path()).unwrap());
         std::fs::create_dir_all(root.join("project/src")).unwrap();
         std::fs::create_dir_all(root.join("outside")).unwrap();
 

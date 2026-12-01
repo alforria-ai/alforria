@@ -380,11 +380,20 @@ async fn a_bearer_server_does_not_serve_a_directory_holding_its_host_config() {
         let link = dirs.other.join("link-to-config");
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(dirs.home.join(".config"), &link);
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(dirs.home.join(".config"), &link);
         link.join("alforria/work")
     }
     for directory in [inside_config, the_data_dir, under_state, through_a_link] {
         let f = fixture_with(bearer_over(directory), Some("pw"), Vec::new());
         let served = directory(&f.dirs);
+        // Windows lets only some accounts make a symlink: without one there
+        // is no link to see through.
+        if !served.starts_with(&f.dirs.home)
+            && std::fs::symlink_metadata(f.dirs.other.join("link-to-config")).is_err()
+        {
+            continue;
+        }
         let reason = alforria_server::startup_refusal(&f.ctx)
             .unwrap_or_else(|| panic!("{} must be refused", served.display()));
         assert!(reason.contains("overlaps"), "{reason}");
