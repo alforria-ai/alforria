@@ -7,6 +7,33 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-01
+
+0.4.5 and 0.4.6 were tagged but shipped no binaries: their Windows
+verification failed. Everything listed under 0.4.5 is in this release, with
+these Windows fixes. The server features added since 0.4.4 (bearer tokens,
+uploads, triggers) had not run on Windows before; they are verified there now.
+
+### Fixed
+
+- Windows: a path spelled with `\\?\`, with an 8.3 short name (`RUNNER~1`) or
+  in another case did not compare equal to the same place spelled otherwise. A
+  bearer token was refused a directory on its allowlist, and the checks
+  against protected locations (the startup refusal for a served directory that
+  holds the host config, the write guard for loader locations) did not
+  recognise a location spelled another way. Paths are now resolved to the
+  spelling Windows reports, and a `\\?\` spelling other than a drive or share
+  (`\\?\Volume{…}`) stays outside every allowed place.
+- Windows: a symlink to another drive was resolved on the drive of the path
+  that led to it.
+- Windows: on a restricted server (bearer auth, a non-loopback bind, a webhook,
+  `permission.unattended`) shells and helpers started without `Path`,
+  `SystemRoot`, `ComSpec`, `PATHEXT` or `TEMP`, and could not run anything.
+- Windows: every shell command that named a file in the project asked for
+  `external_directory` before `bash`.
+- Windows: `GET /file/raw` of a directory answers 400 as elsewhere (it was
+  403), and an upload's `path` is `/`-separated, as documented.
+
 ## [0.4.6] - 2026-12-01
 
 0.4.5 was tagged but shipped no binaries: its Windows verification failed on
@@ -1258,7 +1285,8 @@ First release.
 - The Rust workspace: schema, LLM, core, server, TUI, embedded UI, and CLI
   crates.
 
-[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/alforria-ai/alforria/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/alforria-ai/alforria/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/alforria-ai/alforria/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/alforria-ai/alforria/compare/v0.4.3...v0.4.4
