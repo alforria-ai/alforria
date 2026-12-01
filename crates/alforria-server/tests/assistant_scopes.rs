@@ -1001,7 +1001,11 @@ async fn a_session_can_be_restricted_and_untrusted_and_both_marks_hold() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(marker.exists(), "the operator's own turn ran it");
+    if !marker.exists() {
+        let (_, asks) = json_of(&f, "GET", &format!("/permission?{dir}"), &basic(), None).await;
+        let transcript = stored_messages(&f, &operators).await;
+        panic!("the operator's own turn ran it: still asked {asks}; transcript {transcript}");
+    }
     std::fs::remove_file(&marker).unwrap();
 
     // The chat client's webhook trigger, fired from outside with a body.

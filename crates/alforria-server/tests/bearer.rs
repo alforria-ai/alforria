@@ -623,6 +623,8 @@ async fn a_bearer_only_server_is_closed_without_a_token() {
 fn policy_config(signer: &Signer, reply_always: bool) -> impl FnOnce(&Dirs) -> Value + '_ {
     move |dirs| {
         let repo = dirs.repo.display().to_string();
+        // In `sh` a backslash escapes: Windows paths go in with `/`.
+        let sh_repo = repo.replace('\\', "/");
         json!({
             "server": {
                 "auth": { "bearer": {
@@ -643,9 +645,9 @@ fn policy_config(signer: &Signer, reply_always: bool) -> impl FnOnce(&Dirs) -> V
                 "as-ghost": { "template": "Do: $ARGUMENTS", "agent": "ghost" },
                 "with-notes": { "template": format!("Read @{repo}/notes.txt then: $ARGUMENTS") },
                 "echo": { "template": "Summarise: $ARGUMENTS" },
-                "status": { "template": format!("State: !`touch {repo}/ask-marker`") },
-                "mark": { "template": format!("State: !`touch {repo}/allowed-marker`") },
-                "greet": { "template": format!("Hello !`echo $1 > {repo}/greeted; echo hi`") }
+                "status": { "template": format!("State: !`touch {sh_repo}/ask-marker`") },
+                "mark": { "template": format!("State: !`touch {sh_repo}/allowed-marker`") },
+                "greet": { "template": format!("Hello !`echo $1 > {sh_repo}/greeted; echo hi`") }
             }
         })
     }
@@ -678,7 +680,10 @@ async fn command_arguments_are_never_executed() {
     let f = fixture_with(policy_config(&signer, false), Some(PASSWORD), Vec::new());
     let chat = bearer(&signer.token(AUDIENCE, "chat"));
     let pwned = f.dirs.repo.join("pwned");
-    let injection = format!("!`touch {}`", pwned.display());
+    let injection = format!(
+        "!`touch {}`",
+        pwned.display().to_string().replace('\\', "/")
+    );
     for auth in [chat.as_str(), basic().as_str()] {
         let session = create_session(&f, &f.dirs.repo, auth).await;
         assert_eq!(
@@ -689,7 +694,10 @@ async fn command_arguments_are_never_executed() {
     }
     // Through the operator's own inline shell: the argument is a parameter.
     let session = create_session(&f, &f.dirs.repo, &basic()).await;
-    let breakout = format!("x; touch {}", pwned.display());
+    let breakout = format!(
+        "x; touch {}",
+        pwned.display().to_string().replace('\\', "/")
+    );
     assert_eq!(
         run_command(&f, &session, &basic(), "greet", &breakout).await,
         StatusCode::OK
@@ -700,7 +708,8 @@ async fn command_arguments_are_never_executed() {
     );
     assert!(
         f.dirs.repo.join("greeted").exists(),
-        "the template's shell ran"
+        "the template's shell ran: {}",
+        messages(&f, &session, &basic()).await
     );
     // The model was handed the injection as text.
     let seen = f.llm.requests.lock().unwrap();
@@ -774,7 +783,11 @@ async fn commands_with_inline_shell_need_admin() {
         run_command(&f, &session, &admin, "status", "").await,
         StatusCode::OK
     );
-    assert!(f.dirs.repo.join("ask-marker").exists());
+    assert!(
+        f.dirs.repo.join("ask-marker").exists(),
+        "the template's shell ran: {}",
+        messages(&f, &session, &basic()).await
+    );
     assert_eq!(
         run_command(&f, &session, &basic(), "mark", "").await,
         StatusCode::OK

@@ -568,7 +568,14 @@ async fn uploads_write_files_into_the_upload_area() {
     // climbs out of exists: a `..` after a directory that is not there has
     // no kernel reading, and is refused instead of folded away.
     let unresolved = put(&f, Some(&chat), "uploads/a/b/../c.txt", "", b"ok").await;
-    assert_eq!(unresolved.status(), StatusCode::FORBIDDEN);
+    if cfg!(windows) {
+        // Windows folds `..` out of a name before the filesystem sees it:
+        // this is `uploads/a/c.txt`, wherever `b` is.
+        assert_eq!(unresolved.status(), StatusCode::CREATED);
+        std::fs::remove_file(f.dirs.repo.join("uploads/a/c.txt")).unwrap();
+    } else {
+        assert_eq!(unresolved.status(), StatusCode::FORBIDDEN);
+    }
     std::fs::create_dir_all(f.dirs.repo.join("uploads/a/b")).unwrap();
     let inside = put(&f, Some(&chat), "uploads/a/b/../c.txt", "", b"ok").await;
     assert_eq!(inside.status(), StatusCode::CREATED);
