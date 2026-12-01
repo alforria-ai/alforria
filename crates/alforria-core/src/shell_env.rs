@@ -223,6 +223,53 @@ pub const RESTRICTED_INHERIT: &[&str] = &[
     "PATH", "HOME", "LANG", "LC_*", "TERM", "TZ", "USER", "LOGNAME", "SHELL", "TMPDIR",
 ];
 
+/// On Windows, [`RESTRICTED_INHERIT`] and what a process there needs to
+/// start at all: its system and Windows directories, its command
+/// interpreter, the executable extensions, a temporary directory and the
+/// profile folders. None carries a secret. Without them a restricted
+/// shell or helper could not run anything.
+pub const WINDOWS_RESTRICTED_INHERIT: &[&str] = &[
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "USERNAME",
+];
+
+/// Whether a restricted shell or helper inherits `name` by default.
+/// Windows spells an environment name in any case (`Path` is `PATH`) and
+/// needs [`WINDOWS_RESTRICTED_INHERIT`] too; elsewhere names are exact.
+fn restricted_inherits(name: &str) -> bool {
+    restricted_inherits_on(name, cfg!(windows))
+}
+
+fn restricted_inherits_on(name: &str, windows: bool) -> bool {
+    if windows {
+        let upper = name.to_ascii_uppercase();
+        matches_any(&upper, RESTRICTED_INHERIT) || matches_any(&upper, WINDOWS_RESTRICTED_INHERIT)
+    } else {
+        matches_any(name, RESTRICTED_INHERIT)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Inherit {
     All,
@@ -359,7 +406,7 @@ impl ShellEnvPolicy {
     pub fn deny_names<S: AsRef<str>>(&mut self, names: impl IntoIterator<Item = S>) {
         for name in names {
             let name = name.as_ref();
-            if !name.is_empty() && !matches_any(name, RESTRICTED_INHERIT) {
+            if !name.is_empty() && !restricted_inherits(name) {
                 self.named.insert(name.to_ascii_uppercase());
             }
         }
@@ -384,7 +431,7 @@ impl ShellEnvPolicy {
     ) {
         for name in names {
             let name = name.as_ref();
-            if name.is_empty() || matches_any(name, RESTRICTED_INHERIT) {
+            if name.is_empty() || restricted_inherits(name) {
                 continue;
             }
             let upper = name.to_ascii_uppercase();
@@ -405,7 +452,7 @@ impl ShellEnvPolicy {
         names.iter().all(|name| {
             let name = name.as_ref();
             name.is_empty()
-                || matches_any(name, RESTRICTED_INHERIT)
+                || restricted_inherits(name)
                 || known.contains(&name.to_ascii_uppercase())
         })
     }
@@ -462,7 +509,7 @@ impl ShellEnvPolicy {
             Some(Inherit::All) => true,
             Some(Inherit::None) => false,
             Some(Inherit::List(names)) => matches_any(name, names),
-            None if self.restricted => matches_any(name, RESTRICTED_INHERIT) || self.allowed(name),
+            None if self.restricted => restricted_inherits(name) || self.allowed(name),
             None => true,
         }
     }
@@ -497,7 +544,7 @@ impl ShellEnvPolicy {
         if !self.restricted {
             return true;
         }
-        matches_any(name, RESTRICTED_INHERIT)
+        restricted_inherits(name)
             || self.allowed(name)
             || match &self.inherit {
                 Some(Inherit::All) => true,
@@ -689,6 +736,28 @@ pub fn apply_scrubbed(command: &mut std::process::Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A restricted shell on Windows keeps what a process needs to start,
+    /// whatever the case of its name (`Path`); elsewhere names are exact.
+    #[test]
+    fn a_restricted_windows_shell_keeps_what_a_process_needs() {
+        for name in [
+            "Path",
+            "PATH",
+            "SystemRoot",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "windir",
+        ] {
+            assert!(restricted_inherits_on(name, true), "{name}");
+        }
+        assert!(!restricted_inherits_on("GITHUB_TOKEN", true));
+        assert!(!restricted_inherits_on("OPENAI_API_KEY", true));
+        assert!(restricted_inherits_on("PATH", false));
+        assert!(!restricted_inherits_on("Path", false));
+        assert!(!restricted_inherits_on("SystemRoot", false));
+    }
 
     fn base() -> Vec<(OsString, OsString)> {
         [

@@ -352,7 +352,7 @@ The server runs the agent's processes in one of two postures.
 | | **Standalone** | **Restricted** |
 | --- | --- | --- |
 | When | a developer's own server: bound to loopback, with none of the inputs below | the server is unattended or reachable from another machine (below) |
-| A shell or helper starts from | the server's whole environment | an allowlist: `PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, `TZ`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, and the names in `allow` |
+| A shell or helper starts from | the server's whole environment | an allowlist: `PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, `TZ`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, and the names in `allow` (on Windows in any case, plus what a process there needs to start: `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, the profile and program folders) |
 | Withheld from it | what is alforria's own to protect: the server's secrets and the model providers' key variables | that, and every name that looks like a credential |
 | The user's other credentials: `GH_TOKEN`, `NPM_TOKEN`, `PGPASSWORD`, `AWS_PROFILE`, `SSH_AUTH_SOCK`, … | passed, as upstream — `GITHUB_TOKEN`, `GH_TOKEN` and `AWS_*` included, whatever the model catalog lists (see [What is denied by default](#what-is-denied-by-default)) | withheld unless `allow` names them |
 
