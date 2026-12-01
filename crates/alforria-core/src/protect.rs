@@ -201,21 +201,34 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
                 if links > MAX_LINKS {
                     return Err(invalid("too many levels of symbolic links"));
                 }
-                let target = std::fs::read_link(&next)?;
-                // An absolute target starts over from the root; a relative
-                // one continues from the directory holding the link.
+                // A `\\?\X:\` or `\\?\UNC\` target (Windows) is its plain form.
+                let target = plain_prefix(std::fs::read_link(&next)?);
+                // An absolute target starts over where it says: on its own
+                // drive or share (Windows), else at the root of the drive
+                // the walk is on. A relative one continues from the
+                // directory holding the link.
+                let mut start: Option<PathBuf> = None;
                 let mut front: Vec<OsString> = Vec::new();
                 for piece in target.components() {
                     match piece {
-                        Component::Prefix(_) | Component::RootDir => {
-                            out = PathBuf::from(piece.as_os_str());
-                            if !target.has_root() {
-                                continue;
-                            }
-                            out = root.clone();
+                        Component::Prefix(_) => start = Some(PathBuf::from(piece.as_os_str())),
+                        Component::RootDir => {
+                            let mut base = start.take().unwrap_or_else(|| drive_of(&out));
+                            base.push(piece.as_os_str());
+                            start = Some(base);
                         }
                         other => front.push(other.as_os_str().to_os_string()),
                     }
+                }
+                if let Some(start) = start {
+                    if !start.has_root() {
+                        // `D:x`: relative to that drive's own working
+                        // directory, which is not ours to know.
+                        return Err(invalid(
+                            "a link to a drive-relative path cannot be resolved",
+                        ));
+                    }
+                    out = start;
                 }
                 for piece in front.into_iter().rev() {
                     pending.push_front(piece);
@@ -249,8 +262,21 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
 /// answer.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn plain_spelling(path: PathBuf) -> std::io::Result<PathBuf> {
+    let folded = crate::git::lexical_normalize(&plain_prefix(path));
+    if !folded.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path is not absolute once its prefix is read",
+        ));
+    }
+    Ok(folded)
+}
+
+/// `path` with a `\\?\X:\` or `\\?\UNC\` prefix in its plain form; any other
+/// prefix is kept (see [`plain_spelling`]). Nothing to do elsewhere.
+fn plain_prefix(path: PathBuf) -> PathBuf {
     use std::path::{Component, Prefix};
-    let plain = match path.components().next() {
+    match path.components().next() {
         Some(Component::Prefix(prefix))
             if matches!(
                 prefix.kind(),
@@ -260,15 +286,16 @@ fn plain_spelling(path: PathBuf) -> std::io::Result<PathBuf> {
             crate::filesystem::strip_verbatim(path.clone())
         }
         _ => path,
-    };
-    let folded = crate::git::lexical_normalize(&plain);
-    if !folded.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the path is not absolute once its prefix is read",
-        ));
     }
-    Ok(folded)
+}
+
+/// The drive or share `path` is on (Windows), as a path to push a root
+/// onto; nothing elsewhere, where a root is the root.
+fn drive_of(path: &Path) -> PathBuf {
+    match path.components().next() {
+        Some(prefix @ std::path::Component::Prefix(_)) => PathBuf::from(prefix.as_os_str()),
+        _ => PathBuf::new(),
+    }
 }
 
 /// The spelling Windows reports for a place [`resolve_path`] walked to: the
@@ -1529,7 +1556,10 @@ mod tests {
                 spelling.push_str(parts[next(parts.len())]);
             }
             let path = Path::new(&spelling);
-            match std::fs::canonicalize(path) {
+            // The kernel's answer: whether it can stat the spelling at all
+            // (macOS's realpath(3) also accepts `file.txt/..`, which the
+            // kernel refuses), then where it is.
+            match std::fs::metadata(path).and_then(|_| std::fs::canonicalize(path)) {
                 Ok(real) => {
                     existing += 1;
                     // On a case-insensitive filesystem (macOS) a `..` out of
