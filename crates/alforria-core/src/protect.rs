@@ -162,7 +162,7 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
         std::env::current_dir()?.join(path)
     };
     #[cfg(windows)]
-    let absolute = crate::git::lexical_normalize(&crate::filesystem::strip_verbatim(absolute));
+    let absolute = plain_spelling(absolute)?;
     let invalid = |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
     let mut out = PathBuf::new();
     let mut pending: VecDeque<OsString> = VecDeque::new();
@@ -237,6 +237,38 @@ pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
     #[cfg(windows)]
     let out = final_spelling(out);
     Ok(out)
+}
+
+/// A Windows spelling as Win32 reads it before the filesystem does: a
+/// `\\?\X:\` or `\\?\UNC\` spelling as its plain form, `.` and `..` folded.
+/// Any other verbatim or device-namespace form (`\\?\Volume{…}`,
+/// `\\?\GLOBALROOT`, `\\.\`) keeps its prefix, so it is judged outside every
+/// allowed or protected place; stripping it would leave a relative path
+/// read against the working directory. A spelling that is not absolute
+/// after this (`C:x`) is an error: callers treat it as the protected
+/// answer.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn plain_spelling(path: PathBuf) -> std::io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let plain = match path.components().next() {
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)
+            ) =>
+        {
+            crate::filesystem::strip_verbatim(path.clone())
+        }
+        _ => path,
+    };
+    let folded = crate::git::lexical_normalize(&plain);
+    if !folded.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path is not absolute once its prefix is read",
+        ));
+    }
+    Ok(folded)
 }
 
 /// The spelling Windows reports for a place [`resolve_path`] walked to: the
@@ -1417,6 +1449,14 @@ mod tests {
             real.join("a/b/new/file.txt")
         );
         assert_eq!(final_spelling(real.join("a")), real.join("a"));
+
+        // `plain_spelling` folds `.` and `..`, and a relative spelling is
+        // an error rather than a guess.
+        assert_eq!(
+            plain_spelling(real.join("a/./b/../b")).unwrap(),
+            real.join("a/b")
+        );
+        assert!(plain_spelling(PathBuf::from("relative/x")).is_err());
     }
 
     /// The resolver against the operating system. Over a tree with
