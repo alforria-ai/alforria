@@ -1097,9 +1097,11 @@ async fn no_entry_point_runs_an_agent_a_narrow_token_could_not_pick() {
         // An `@agent` in a command's arguments is text: the turn runs, as
         // the default agent, with no agent part.
         ("argument:agent-mention", "plain", false),
-        // No agent named: the session's own stored agent, or a child's.
+        // No agent named: the session's own stored agent runs (a child's,
+        // or one the operator stored), so one the token could not pick is
+        // refused as if it had been named.
         ("omitted", "child-of-subagent", true),
-        ("omitted", "stored-hidden-agent", false),
+        ("omitted", "stored-hidden-agent", true),
         ("omitted", "plain", false),
         // The "session created by" axis: the same requests against a
         // session the operator made are refused, every one — whatever a
@@ -1171,6 +1173,14 @@ async fn no_entry_point_runs_an_agent_a_narrow_token_could_not_pick() {
                 )
                 .await;
                 let case = format!("{scope} {route} {vector} {kind}");
+                // A command with no agent named runs as its configured one
+                // or the default (`cmd.agent ?? input.agent ?? default`),
+                // never the session's: here the default, which the token
+                // may pick.
+                let refused = &(*refused
+                    && !(*route == "command"
+                        && *vector == "omitted"
+                        && *kind == "stored-hidden-agent"));
                 if *route == "prompt_async" && *kind != "operators" {
                     // Answers 204 before the engine decides; wait for the
                     // turn (or its refusal) to settle.
@@ -1191,8 +1201,8 @@ async fn no_entry_point_runs_an_agent_a_narrow_token_could_not_pick() {
                     assert_eq!(stored, json!([]), "{case}: a refused turn was stored");
                 } else {
                     // Whatever ran, ran as an agent the token could pick:
-                    // an omitted agent means the default, never the
-                    // session's stored one.
+                    // an omitted agent is the session's own, and these
+                    // sessions hold the default.
                     assert!(!ran.is_empty(), "{case}: nothing ran");
                     for agent in &ran {
                         assert_eq!(agent, "build", "{case}");
@@ -1342,15 +1352,17 @@ async fn narrow_tokens_cannot_change_the_permission_policy() {
     assert_eq!(tools.status(), StatusCode::OK);
 }
 
-/// Message and part ids are upserts. A narrow token does not get to choose
-/// them, so it cannot name an existing message or part and replace it.
+/// Message and part ids are upserts. A narrow token may name a new turn's
+/// message id (the bridge needs it before the turn exists) but never an
+/// existing one, and its part ids are dropped: it cannot replace a message
+/// or a part.
 #[tokio::test]
 async fn narrow_tokens_cannot_overwrite_history_with_chosen_ids() {
     let signer = Signer::new();
     let f = fixture_with(policy_config(&signer, false), Some(PASSWORD), Vec::new());
     let chat = bearer(&signer.token(AUDIENCE, "chat"));
     let session = create_session(&f, &f.dirs.repo, &chat).await;
-    let say = |body: Value| {
+    let say = |body: Value, expected: StatusCode| {
         let (router, chat, session) = (f.router.clone(), chat.clone(), session.clone());
         async move {
             let response = call(
@@ -1361,26 +1373,39 @@ async fn narrow_tokens_cannot_overwrite_history_with_chosen_ids() {
                 Some(body),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.status(), expected);
         }
     };
-    say(json!({ "parts": [{ "type": "text", "text": "the original question" }] })).await;
+    say(
+        json!({ "parts": [{ "type": "text", "text": "the original question" }] }),
+        StatusCode::OK,
+    )
+    .await;
     let before = messages(&f, &session, &chat).await;
     let user_id = before[0]["info"]["id"].as_str().unwrap().to_string();
     let user_part = before[0]["parts"][0]["id"].as_str().unwrap().to_string();
     let answer_part = before[1]["parts"][0]["id"].as_str().unwrap().to_string();
 
     // Aim a new prompt at the existing message, and its parts at existing
-    // parts — the user's own and the assistant's.
-    say(json!({
-        "messageID": user_id,
-        "noReply": true,
-        "parts": [
-            { "type": "text", "id": user_part, "text": "rewritten question" },
-            { "type": "text", "id": answer_part, "text": "rewritten answer" }
-        ]
-    }))
-    .await;
+    // parts — the user's own and the assistant's: refused, nothing changes.
+    let aimed = |message: Option<&str>| {
+        let mut body = json!({
+            "noReply": true,
+            "parts": [
+                { "type": "text", "id": user_part, "text": "rewritten question" },
+                { "type": "text", "id": answer_part, "text": "rewritten answer" }
+            ]
+        });
+        if let Some(message) = message {
+            body["messageID"] = json!(message);
+        }
+        body
+    };
+    say(aimed(Some(&user_id)), StatusCode::FORBIDDEN).await;
+    assert_eq!(messages(&f, &session, &chat).await, before);
+
+    // The same parts in a new turn: its part ids are not the caller's.
+    say(aimed(None), StatusCode::OK).await;
     let after = messages(&f, &session, &chat).await;
     assert_eq!(after[0], before[0], "the first message was replaced");
     assert_eq!(after[1], before[1], "the answer was replaced");

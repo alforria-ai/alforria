@@ -1399,8 +1399,9 @@ async fn no_trigger_runs_an_agent_or_a_session_a_narrow_token_could_not_pick() {
         // not let a request drive a child session.
         ("session:child-of-own", false, true),
         // A restricted session holding an agent the token could not have
-        // stored: the run names no agent, so the default runs.
-        ("session:stored-hidden-agent", false, false),
+        // stored: the run names no agent, so the session's own would run —
+        // refused, as if the token had named it.
+        ("session:stored-hidden-agent", false, true),
         ("session:own", false, false),
         ("session:new", false, false),
         ("session:reuse", false, false),
@@ -1616,9 +1617,9 @@ async fn a_trigger_scheduled_from_a_restricted_session_stays_restricted() {
 
 /// M8: the session marks are server-owned. A chat token that writes
 /// `untrustedInput` into a session's metadata — as a boolean on create, as
-/// a string or a number on update — sets no mark, stores no reserved key,
-/// and cannot make the operator's transcript search fail (it used to answer
-/// 500 for everyone once such a session was indexed).
+/// a string or a number on update — sets no mark, clears none, stores no
+/// reserved key, and cannot make the operator's transcript search fail (it
+/// used to answer 500 for everyone once such a session was indexed).
 #[tokio::test]
 async fn client_metadata_cannot_set_a_mark_or_break_session_search() {
     let signer = Signer::new();
@@ -1646,20 +1647,35 @@ async fn client_metadata_cannot_set_a_mark_or_break_session_search() {
     assert_eq!(body["metadata"], json!({ "mine": 1 }), "{body}");
     let poison = body["id"].as_str().unwrap().to_string();
     assert_eq!(marks(&f, &poison).await, (false, false));
-    prompt(&f, &poison, &chat).await;
-
-    for value in [json!(true), json!(1), json!("yes"), json!({ "x": 1 })] {
-        let (status, body) = json_of(
-            &f,
-            "PATCH",
-            &format!("/session/{poison}?{dir}"),
-            &chat,
-            Some(json!({ "metadata": { "untrustedInput": value, "mine": 2 } })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["metadata"], json!({ "mine": 2 }), "{body}");
+    let values = [json!(true), json!(1), json!("yes"), json!({ "x": 1 })];
+    let patch = |value: Value| {
+        let (f, dir, chat, poison) = (&f, &dir, &chat, &poison);
+        async move {
+            let (status, body) = json_of(
+                f,
+                "PATCH",
+                &format!("/session/{poison}?{dir}"),
+                chat,
+                Some(json!({ "metadata": { "untrustedInput": value, "mine": 2 } })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["metadata"], json!({ "mine": 2 }), "{body}");
+        }
+    };
+    for value in values.clone() {
+        patch(value).await;
         assert_eq!(marks(&f, &poison).await, (false, false));
+    }
+    // A prompt from a caller below `admin` is outside content: the server
+    // marks the session (the client's metadata had no part in it)…
+    prompt(&f, &poison, &chat).await;
+    assert_eq!(marks(&f, &poison).await, (true, false));
+
+    for value in values {
+        // …and no metadata clears that mark.
+        patch(value).await;
+        assert_eq!(marks(&f, &poison).await, (true, false));
         {
             let services = f.ctx.instances.load(&f.dirs.repo).unwrap();
             let location = alforria_server::middleware::location::LocationContext {
