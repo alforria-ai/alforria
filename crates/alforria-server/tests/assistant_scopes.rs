@@ -115,6 +115,35 @@ async fn session_info(f: &Fixture, session: &str) -> Value {
     body
 }
 
+/// Wait until `session` has been idle for a while.
+async fn wait_idle(f: &Fixture, session: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut quiet = 0;
+    loop {
+        let (_, status) = json_of(
+            f,
+            "GET",
+            &format!("/session/status?{}", dir_query(&f.dirs.repo)),
+            &basic(),
+            None,
+        )
+        .await;
+        if status.get(session).is_none() || status[session]["type"] == "idle" {
+            quiet += 1;
+            if quiet >= 10 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never settled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+}
+
 /// Poll a trigger's runs until the newest has settled.
 async fn settled_run(f: &Fixture, id: &str) -> Value {
     let dir = dir_query(&f.dirs.repo);
@@ -996,7 +1025,8 @@ async fn a_session_can_be_restricted_and_untrusted_and_both_marks_hold() {
         .await,
         StatusCode::OK
     );
-    for _ in 0..400 {
+    // A shell's first start can be slow (Windows): up to 30s.
+    for _ in 0..1500 {
         if marker.exists() {
             break;
         }
@@ -1009,6 +1039,15 @@ async fn a_session_can_be_restricted_and_untrusted_and_both_marks_hold() {
             "the operator's own turn ran it: answered {ask} of {answered}; still asked {asks}; transcript {transcript}"
         );
     }
+    // The operator's turn ends before anything else asks the model: the
+    // scripted answers go out in the order they are asked for, and its
+    // follow-up must not be the webhook run's tool call.
+    wait_idle(&f, &operators).await;
+    assert_eq!(
+        f.llm.request_count(),
+        2,
+        "the operator's turn and its follow-up"
+    );
     std::fs::remove_file(&marker).unwrap();
 
     // The chat client's webhook trigger, fired from outside with a body.
