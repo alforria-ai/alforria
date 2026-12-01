@@ -394,8 +394,13 @@ fn normalize(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::RootDir | Component::Prefix(_) => {
+            Component::Prefix(_) => {
                 result = PathBuf::from(component.as_os_str());
+                out.clear();
+            }
+            // Onto the drive, not in place of it: `C:\x` is not `\x`.
+            Component::RootDir => {
+                result.push(component.as_os_str());
                 out.clear();
             }
             Component::CurDir => {}
