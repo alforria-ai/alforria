@@ -230,9 +230,11 @@ mod tests {
         let query = Some("directory=/srv/allowed/%252e%252e/etc");
         let resolved = resolve(Family::V1, query, &headers(None));
         assert_eq!(resolved.raw, "/srv/allowed/../etc");
-        assert_eq!(resolved.directory, PathBuf::from("/srv/etc"));
+        // On Windows a rooted path without a drive takes the current one.
+        let etc = crate::state::resolve_directory(std::path::Path::new("/srv/etc"));
+        assert_eq!(resolved.directory, etc);
         let resolved = resolve(Family::Own, query, &headers(None));
-        assert_eq!(resolved.directory, PathBuf::from("/srv/etc"));
+        assert_eq!(resolved.directory, etc);
     }
 
     #[test]

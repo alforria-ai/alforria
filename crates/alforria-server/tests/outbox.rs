@@ -414,9 +414,15 @@ async fn deliveries_survive_a_restart_mid_backoff() {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| !row.delivered));
         assert_eq!((rows[0].attempts, rows[1].attempts), (1, 0));
-        assert_eq!(
-            rows[0].last_error.as_deref(),
-            Some("could not connect to the receiver")
+        // A port bound but not listening refuses the connection on Linux;
+        // on macOS the attempt runs into the timeout instead.
+        assert!(
+            matches!(
+                rows[0].last_error.as_deref(),
+                Some("could not connect to the receiver" | "the receiver did not answer in time")
+            ),
+            "{:?}",
+            rows[0].last_error
         );
         rows[0].id.clone()
         // The process "dies" here: the outbox and its storage are dropped

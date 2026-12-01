@@ -1428,7 +1428,14 @@ mod tests {
             match std::fs::canonicalize(path) {
                 Ok(real) => {
                     existing += 1;
-                    assert_eq!(resolve_path(path).ok(), Some(real), "{spelling}");
+                    // On a case-insensitive filesystem (macOS) a `..` out of
+                    // the tree can land on a name the kernel spells in
+                    // another case (`…/c` is `…/C`): the same place.
+                    assert_eq!(
+                        resolve_path(path).ok().map(|p| key(&p)),
+                        Some(key(&real)),
+                        "{spelling}"
+                    );
                 }
                 Err(_) => {
                     let Ok(resolved) = resolve_path(path) else {

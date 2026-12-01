@@ -978,7 +978,10 @@ mod tests {
     #[test]
     fn whole_reads_take_a_bounded_regular_file_and_rename_new_never_replaces() {
         let dir = tempfile::tempdir().unwrap();
-        let fifo = dir.path().join("pipe");
+        // Resolved: on macOS the temporary directory is reached through a
+        // link (`/var` → `/private/var`), which a no-follow open refuses.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let fifo = root.join("pipe");
         assert!(std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()
@@ -990,10 +993,10 @@ mod tests {
             Err(ReadRegularError::NotRegular)
         ));
         assert!(matches!(
-            read_regular(open_nonblocking(dir.path()).unwrap(), 10),
+            read_regular(open_nonblocking(&root).unwrap(), 10),
             Err(ReadRegularError::NotRegular)
         ));
-        let file = dir.path().join("f");
+        let file = root.join("f");
         std::fs::write(&file, b"0123456789").unwrap();
         assert_eq!(
             read_regular(open_nonblocking(&file).unwrap(), 10).unwrap(),
@@ -1003,27 +1006,24 @@ mod tests {
             read_regular(open_nonblocking(&file).unwrap(), 9),
             Err(ReadRegularError::TooLarge { size: 10 })
         ));
-        std::fs::File::create(dir.path().join("sparse"))
+        std::fs::File::create(root.join("sparse"))
             .unwrap()
             .set_len(1 << 40)
             .unwrap();
         assert!(matches!(
-            read_regular(
-                open_nonblocking(&dir.path().join("sparse")).unwrap(),
-                1 << 20
-            ),
+            read_regular(open_nonblocking(&root.join("sparse")).unwrap(), 1 << 20),
             Err(ReadRegularError::TooLarge { .. })
         ));
 
-        let handle = NoFollowDir::open(dir.path(), false).unwrap();
-        std::fs::write(dir.path().join("new"), b"new").unwrap();
+        let handle = NoFollowDir::open(&root, false).unwrap();
+        std::fs::write(root.join("new"), b"new").unwrap();
         let name = |name: &str| std::ffi::OsString::from(name);
         let refused = handle.rename_new(&name("new"), &name("f")).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&file).unwrap(), b"0123456789");
         handle.rename_new(&name("new"), &name("g")).unwrap();
-        assert_eq!(std::fs::read(dir.path().join("g")).unwrap(), b"new");
-        assert!(!dir.path().join("new").exists());
+        assert_eq!(std::fs::read(root.join("g")).unwrap(), b"new");
+        assert!(!root.join("new").exists());
     }
 
     fn tree() -> (tempfile::TempDir, PathBuf) {
