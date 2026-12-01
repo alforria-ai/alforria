@@ -7,6 +7,12 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-01
+
+0.4.5 was tagged but shipped no binaries: its Windows verification failed on
+a test that expected `/` in a path. Everything listed under 0.4.5 is in this
+release.
+
 ## [0.4.5] - 2026-12-01
 
 ### Added
@@ -1252,7 +1258,8 @@ First release.
 - The Rust workspace: schema, LLM, core, server, TUI, embedded UI, and CLI
   crates.
 
-[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/alforria-ai/alforria/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/alforria-ai/alforria/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/alforria-ai/alforria/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/alforria-ai/alforria/compare/v0.4.2...v0.4.3
