@@ -984,6 +984,7 @@ async fn a_session_can_be_restricted_and_untrusted_and_both_marks_hold() {
     .await;
     assert!(status.is_success());
     let ask = pending_permission(&f).await;
+    let (_, answered) = json_of(&f, "GET", &format!("/permission?{dir}"), &basic(), None).await;
     assert_eq!(
         send(
             &f,
@@ -1004,7 +1005,9 @@ async fn a_session_can_be_restricted_and_untrusted_and_both_marks_hold() {
     if !marker.exists() {
         let (_, asks) = json_of(&f, "GET", &format!("/permission?{dir}"), &basic(), None).await;
         let transcript = stored_messages(&f, &operators).await;
-        panic!("the operator's own turn ran it: still asked {asks}; transcript {transcript}");
+        panic!(
+            "the operator's own turn ran it: answered {ask} of {answered}; still asked {asks}; transcript {transcript}"
+        );
     }
     std::fs::remove_file(&marker).unwrap();
 

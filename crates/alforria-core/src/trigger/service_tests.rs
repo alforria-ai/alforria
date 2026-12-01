@@ -597,6 +597,10 @@ async fn a_started_service_watches_real_files_and_ignores_git() {
     );
     let directory = f.directory();
     std::fs::create_dir_all(directory.join("inbox/.git")).unwrap();
+    // macOS numbers file events asynchronously: a change made just before
+    // the watcher starts (this `mkdir`, a change to `inbox` itself) can
+    // still be delivered after it. Let it settle first.
+    std::thread::sleep(std::time::Duration::from_secs(1));
     let service = f.service(json!({
         "inbox": {
             "on": { "watch": { "path": "inbox", "debounce": "1s" } },
