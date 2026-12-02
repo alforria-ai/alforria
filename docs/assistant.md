@@ -407,11 +407,6 @@ message id in `prompt_async` (so a bridge knows `turnID` before the request
 returns); an id that already exists in the session is refused rather than
 replacing a message.
 
-A session that carries the `OutsideContent` mark also receives the
-`UNTRUSTED_HISTORY_RULE` system block and replays its earlier assistant text
-inside escaped `<untrusted_data>` tags. Trigger runs, resumes and subagent
-turns get the same treatment.
-
 
 ## Memory
 

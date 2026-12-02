@@ -818,10 +818,10 @@ pub async fn create_user_message(
     let bounds = input.caller.bounds(session_restricted);
     // alforria extension: every prompt from a caller below `admin` is
     // outside content. The bridge passes channel text, tool results and
-    // third-party content through a restricted caller; marking the session
-    // here means its own earlier answers are fenced even when the turn never
-    // called an MCP or web tool. Marked before the message exists. (A file
-    // part is still outside content for the same reason; this is a superset.)
+    // third-party content through a restricted caller, so the session is
+    // marked for provenance even when the turn never called an MCP or web
+    // tool. Marked before the message exists. (A file part is still outside
+    // content for the same reason; this is a superset.)
     if matches!(input.caller, Caller::Restricted) {
         deps.sessions.mark(
             &input.session_id,

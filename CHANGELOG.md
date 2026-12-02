@@ -7,6 +7,14 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- A session that has seen outside content no longer replays its earlier
+  assistant answers inside `<untrusted_data>` tags, and the matching
+  `UNTRUSTED_HISTORY_RULE` system block is gone. The fence was meant to close
+  an echo path, but models reproduced the tags in their own replies. The
+  outside-content mark itself is unchanged.
+
 ## [0.4.7] - 2026-12-01
 
 0.4.5 and 0.4.6 were tagged but shipped no binaries: their Windows
