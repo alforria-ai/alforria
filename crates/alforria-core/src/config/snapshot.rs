@@ -154,6 +154,19 @@ impl HostSnapshot {
         }
     }
 
+    /// Replace one source's remembered reading after the server itself
+    /// wrote it: the same shape the loader stores for `key`, so a frozen
+    /// snapshot serves the new file without a restart. A patch that is not
+    /// exactly one loader reading belongs in [`HostSnapshot::apply_patch`].
+    pub fn apply_source(&self, key: SourceKey, value: Value) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.frozen.is_none() {
+            return;
+        }
+        state.failed.remove(&key);
+        state.sources.insert(key, value);
+    }
+
     /// The reading of `key`: the remembered one when frozen (an error
     /// for a source the startup did not read),
     /// else `load`'s — remembered when it succeeds, and replaced by the
@@ -283,5 +296,27 @@ mod tests {
             json!({ "a": 1, "b": 2 })
         );
         assert!(snapshot.frozen_mode().unwrap().restricted);
+    }
+
+    #[test]
+    fn a_frozen_snapshot_takes_an_agent_write_the_server_made() {
+        let snapshot = HostSnapshot::default();
+        let agent_key = (PathBuf::from("config"), "agents");
+        snapshot
+            .read(agent_key.clone(), || {
+                Ok(json!({ "old": { "prompt": "old" } }))
+            })
+            .unwrap();
+        snapshot.freeze(HostMode::default(), []);
+        snapshot.apply_source(
+            agent_key.clone(),
+            json!({ "old": { "prompt": "old" }, "new": { "prompt": "new" } }),
+        );
+        assert_eq!(
+            snapshot
+                .read(agent_key, || panic!("must not read"))
+                .unwrap(),
+            json!({ "old": { "prompt": "old" }, "new": { "prompt": "new" } })
+        );
     }
 }

@@ -53,6 +53,14 @@ describe("prompt body", () => {
     })
   })
 
+  test("agent mentions go as agent parts", () => {
+    const parts = promptBody(draft({ text: "ask @designer", files: [], agents: ["designer"] })).parts
+    expect(parts).toEqual([
+      { type: "text", text: "ask @designer" },
+      { type: "agent", name: "designer" },
+    ])
+  })
+
   test("review comments go as a second text part", () => {
     const parts = promptBody(draft({ text: "fix these", files: [], context: "Review comments…" })).parts
     expect(parts).toEqual([

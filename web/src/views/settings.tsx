@@ -11,6 +11,7 @@ import { canNotify, enableNotifications, notifyOn } from "../platform"
 import { server } from "./server"
 import { ConnectDialog, type ConnectTarget } from "./connect"
 import { CustomProviderDialog } from "./custom-provider"
+import { Agents } from "./agents"
 import { loadModels } from "../sync/sync"
 import { loadCatalog, useCatalog } from "../sync/catalog"
 import { anyDirectory } from "../fleet/fleet"
@@ -397,31 +398,6 @@ function Models() {
       <div class="spec">
         <Select field="model" label="Default" note="Used by build and plan unless an agent sets its own." />
         <Select field="small_model" label="Small" note="Titles, summaries and other light work." />
-      </div>
-    </>
-  )
-}
-
-function Agents() {
-  const [agents] = createResource(() => api.agents(anyDirectory()))
-  return (
-    <>
-      <h3>Agents</h3>
-      <p class="lead">
-        Primary agents take prompts; subagents are called by the task tool. Defined in opencode.json and agent files.
-      </p>
-      <div class="spec">
-        <For each={(agents() ?? []).filter((a) => !a.hidden)}>
-          {(a) => (
-            <div class="row">
-              <span class="n">{a.name}</span>
-              <span class="d">{a.description ?? ""}</span>
-              <span class="pill-state" classList={{ on: a.mode !== "subagent" }}>
-                {a.mode === "all" ? "primary + sub" : a.mode}
-              </span>
-            </div>
-          )}
-        </For>
       </div>
     </>
   )

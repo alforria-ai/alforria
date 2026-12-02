@@ -34,6 +34,8 @@ interface Draft {
   /** Picked here; "" is the model's default. Unset follows the session's last prompt. */
   variant?: string
   files: string[]
+  /** Agents accepted from the `@` menu, sent as agent parts. */
+  agents?: string[]
   attachments?: Attachment[]
 }
 
@@ -82,13 +84,14 @@ export function setComposerDraft(
 /** A draft starting with `!` is a shell command (POST /session/:id/shell), as upstream. */
 const shellMode = (text: string) => text.startsWith("!")
 
-type Pop = { kind: "file" | "command"; items: { value: string; hint: string }[]; sel: number; start: number }
+type PopItem = { value: string; hint: string; kind: "file" | "agent" | "command" }
+type Pop = { kind: "mention" | "command"; items: PopItem[]; sel: number; start: number }
 
 export function Composer(props: { sessionID: string }) {
   let ta!: HTMLTextAreaElement
   const session = () => state.sessions[props.sessionID]
   const dir = () => session()?.directory ?? ""
-  const draft = () => drafts[props.sessionID] ?? { text: "", files: [] }
+  const draft = () => drafts[props.sessionID] ?? { text: "", files: [], agents: [] }
   const setDraft = (d: Partial<Draft>) => {
     setDrafts(props.sessionID, { ...draft(), ...d })
     persist()
@@ -156,9 +159,22 @@ export function Composer(props: { sessionID: string }) {
       const start = caret - query.length - 1
       clearTimeout(findTimer)
       findTimer = setTimeout(async () => {
+        const lower = query.toLowerCase()
+        const agentItems = (agents() ?? [])
+          .filter((a) => !a.hidden && a.mode !== "primary" && a.name.toLowerCase().includes(lower))
+          .slice(0, 5)
+          .map((a) => ({ value: a.name, hint: a.description ?? "agent", kind: "agent" as const }))
         const files = await api.findFiles(dir(), query, 12).catch(() => [])
         if (ta.selectionStart !== caret) return
-        setPop(files.length ? { kind: "file", items: files.map((f) => ({ value: f, hint: "" })), sel: 0, start } : null)
+        const items: PopItem[] = [
+          ...agentItems,
+          ...files.slice(0, Math.max(0, 12 - agentItems.length)).map((f) => ({
+            value: f,
+            hint: "",
+            kind: "file" as const,
+          })),
+        ]
+        setPop(items.length ? { kind: "mention", items, sel: 0, start } : null)
       }, 120)
       return
     }
@@ -170,7 +186,7 @@ export function Composer(props: { sessionID: string }) {
       const items = commands
         .filter((c) => c.name.startsWith(slash[1]!))
         .slice(0, 12)
-        .map((c) => ({ value: c.name, hint: c.description ?? "" }))
+        .map((c) => ({ value: c.name, hint: c.description ?? "", kind: "command" as const }))
       setPop(items.length ? { kind: "command", items, sel: 0, start: 0 } : null)
       return
     }
@@ -182,12 +198,16 @@ export function Composer(props: { sessionID: string }) {
     const item = p?.items[i]
     if (!p || !item) return
     const caret = ta.selectionStart
-    const insert = p.kind === "file" ? `@${item.value} ` : `/${item.value} `
+    const insert = p.kind === "command" ? `/${item.value} ` : `@${item.value} `
     const text = ta.value.slice(0, p.start) + insert + ta.value.slice(caret)
     ta.value = text
     const pos = p.start + insert.length
     ta.setSelectionRange(pos, pos)
-    setDraft({ text, files: p.kind === "file" ? [...new Set([...draft().files, item.value])] : draft().files })
+    setDraft({
+      text,
+      files: item.kind === "file" ? [...new Set([...draft().files, item.value])] : draft().files,
+      agents: item.kind === "agent" ? [...new Set([...(draft().agents ?? []), item.value])] : draft().agents,
+    })
     setPop(null)
     ta.focus()
     autosize()
@@ -234,9 +254,14 @@ export function Composer(props: { sessionID: string }) {
     if (!text || sending() || (shellMode(text) && !text.slice(1).trim())) return
     const files = draft().files
     const attachments = draft().attachments ?? []
+    const subagents = new Map((agents() ?? []).filter((a) => !a.hidden && a.mode !== "primary").map((a) => [a.name, a]))
+    const mentioned = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9._/-]+)/g)].map((match) => match[1]!)
     const body: Body = {
       text,
       files,
+      agents: [...new Set([...(draft().agents ?? []), ...mentioned])].filter(
+        (name) => subagents.has(name) && text.includes(`@${name}`),
+      ),
       attachments,
       directory: dir(),
       agent: agent(),
@@ -246,7 +271,7 @@ export function Composer(props: { sessionID: string }) {
     // Clear at once so typing can continue; restore only if the send fails and
     // the box is still empty (never overwrite what was typed meanwhile).
     ta.value = ""
-    setDraft({ text: "", files: [], attachments: [] })
+    setDraft({ text: "", files: [], attachments: [], agents: [] })
     setPop(null)
     clearTimeout(findTimer)
     autosize()
@@ -254,7 +279,7 @@ export function Composer(props: { sessionID: string }) {
       toast(`Could not ${what}: ${err instanceof Error ? err.message : err}`, "error")
       if (!ta.value.trim()) {
         ta.value = text
-        setDraft({ text, files, attachments })
+        setDraft({ text, files, attachments, agents: body.agents ?? [] })
         autosize()
       }
     }
@@ -352,7 +377,12 @@ export function Composer(props: { sessionID: string }) {
     const f = take(props.sessionID, id)
     if (!f) return
     ta.value = f.body.text
-    setDraft({ text: f.body.text, files: f.body.files, attachments: f.body.attachments })
+    setDraft({
+      text: f.body.text,
+      files: f.body.files,
+      attachments: f.body.attachments,
+      agents: f.body.agents ?? [],
+    })
     autosize()
     ta.focus()
   }
@@ -468,20 +498,22 @@ export function Composer(props: { sessionID: string }) {
       </Show>
       <Show when={pop()}>
         {(p) => (
-          <div class="popover" role="listbox">
-            <header>{p().kind === "file" ? "Files" : "Commands"}</header>
+          <div class="popover" id="composer-popover" role="listbox">
+            <header role="presentation">{p().kind === "command" ? "Commands" : "Agents and files"}</header>
             <For each={p().items}>
               {(item, i) => (
                 <button
+                  id={`composer-option-${i()}`}
                   class={i() === p().sel ? "on" : ""}
                   role="option"
                   aria-selected={i() === p().sel}
+                  data-kind={item.kind}
                   onMouseDown={(e) => {
                     e.preventDefault()
                     accept(i())
                   }}
                 >
-                  {p().kind === "command" ? `/${item.value}` : item.value}
+                  {p().kind === "command" ? `/${item.value}` : item.kind === "agent" ? `@${item.value}` : item.value}
                   <span>{item.hint}</span>
                 </button>
               )}
@@ -580,6 +612,10 @@ export function Composer(props: { sessionID: string }) {
         value={draft().text}
         placeholder={`Message ${agent()} — @ for files, / for commands`}
         aria-label={`Message ${session()?.title ?? "session"}`}
+        aria-haspopup="listbox"
+        aria-expanded={pop() ? "true" : "false"}
+        aria-controls={pop() ? "composer-popover" : undefined}
+        aria-activedescendant={pop() ? `composer-option-${pop()!.sel}` : undefined}
         onInput={() => {
           hist = undefined
           setDraft({ text: ta.value })

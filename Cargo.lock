@@ -155,6 +155,7 @@ dependencies = [
  "tracing",
  "ulid",
  "uuid",
+ "yaml-rust",
 ]
 
 [[package]]

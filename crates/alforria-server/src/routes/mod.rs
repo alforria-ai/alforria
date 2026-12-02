@@ -2,6 +2,7 @@
 //! `GET /openapi.json` and the UI catch-all, wrapped in the TS middleware
 //! stack (`httpapi/server.ts:276-297`).
 
+pub mod agent_admin;
 pub mod attention;
 pub mod custom_provider;
 pub mod doc;
@@ -38,8 +39,10 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     router = router
         .route("/doc", get(doc::doc))
         .route("/openapi.json", get(doc::openapi_json));
-    // alforria extension — dynamic workflows. Kept outside the frozen
-    // v1/v2 tables so the TS OpenAPI surface stays byte-identical.
+    // alforria extensions — agent files and dynamic workflows. Kept
+    // outside the frozen v1/v2 tables so the TS OpenAPI surface stays
+    // byte-identical.
+    router = agent_admin::register(router);
     router = workflow::register(router);
     router = goal::register(router);
     router = restriction::register(router);

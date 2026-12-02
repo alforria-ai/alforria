@@ -116,6 +116,41 @@ export interface PromptInput {
   messageID?: string
 }
 
+/** A custom agent's Markdown file (alforria extension). */
+export type AgentScope = "project" | "global"
+
+export interface AgentFileInfo {
+  name: string
+  scope: AgentScope
+  path: string
+}
+
+export interface AgentFrontmatter {
+  description?: string
+  mode?: "primary" | "subagent" | "all"
+  model?: string
+  variant?: string
+  temperature?: number
+}
+
+export interface AgentFile extends AgentFileInfo {
+  content: string
+  prompt: string
+  fields: AgentFrontmatter
+}
+
+export interface AgentSaveInput {
+  name: string
+  scope: AgentScope
+  description: string
+  mode: "primary" | "subagent" | "all"
+  model?: string
+  variant?: string
+  temperature?: number
+  prompt: string
+  overwrite?: boolean
+}
+
 /** A session from `GET /experimental/session`, with its project's name and worktree. */
 export type GlobalSession = Session & { project?: { id: string; name?: string; worktree: string } }
 
@@ -345,6 +380,13 @@ export const api = {
   // Catalog
   providers: (directory?: string) => request<ProviderList>("GET", "/config/providers", { directory }),
   agents: (directory?: string) => request<Agent[]>("GET", "/agent", { directory }),
+  agentFiles: (directory: string) => request<AgentFileInfo[]>("GET", "/agent/files", { directory }),
+  agentFile: (directory: string, name: string) =>
+    request<AgentFile>("GET", "/agent/file", { directory, query: { name } }),
+  saveAgent: (directory: string, body: AgentSaveInput) =>
+    request<AgentFileInfo>("PUT", "/agent/file", { directory, body }),
+  deleteAgent: (directory: string, name: string, scope: AgentScope) =>
+    request<{ deleted: boolean }>("DELETE", "/agent/file", { directory, query: { name, scope } }),
   commands: (directory?: string) => request<Command[]>("GET", "/command", { directory }),
   listFiles: (directory: string, path: string) =>
     request<{ name: string; path: string; absolute: string; type: "file" | "directory"; ignored: boolean }[]>(

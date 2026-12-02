@@ -81,6 +81,12 @@ export function modelsFor(dir: string | undefined): Record<string, ModelInfo> {
   return (dir && state.catalogs[dir]?.models) || state.models
 }
 
+/** Forget one directory's agent files, after the server saved one. */
+export function dropAgents(dir: string) {
+  agents.delete(dir)
+  setEpoch((n) => n + 1)
+}
+
 /** Forget one directory's catalogs, or every directory's; stored ones are read again. */
 export function dropCatalog(dir?: string) {
   if (dir === undefined) {

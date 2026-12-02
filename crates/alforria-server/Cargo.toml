@@ -31,6 +31,7 @@ rusqlite = { workspace = true }
 portable-pty = { workspace = true }
 ulid = { workspace = true }
 reqwest = { workspace = true }
+yaml-rust = "0.4"
 
 http-body.workspace = true
 

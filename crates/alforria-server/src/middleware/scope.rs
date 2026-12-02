@@ -78,6 +78,10 @@ pub const ROUTES: &[(&str, &str, Scope)] = &[
     ("PUT", "/file/content", Chat),
     // What a chat client needs to draw itself.
     ("GET", "/agent", Chat),
+    // The source files behind the custom agents (alforria extension). Reads
+    // are as open as the registry view; writes are admin-only.
+    ("GET", "/agent/files", Chat),
+    ("GET", "/agent/file", Chat),
     ("GET", "/command", Chat),
     ("GET", "/skill", Chat),
     ("GET", "/path", Chat),
@@ -147,6 +151,8 @@ pub const ROUTES: &[(&str, &str, Scope)] = &[
 /// middleware, so the directory allowlist is applied to that fallback
 /// before they run.
 const CWD_ROUTES: &[&str] = &[
+    "/agent/files",
+    "/agent/file",
     "/workflow",
     "/workflow/{name}",
     "/workflow/run",
@@ -334,6 +340,10 @@ mod tests {
             ("GET", "/session/{sessionID}/goal"),
             ("GET", "/experimental/vcs/commits"),
             ("GET", "/attention"),
+            ("GET", "/agent/files"),
+            ("GET", "/agent/file"),
+            ("PUT", "/agent/file"),
+            ("DELETE", "/agent/file"),
             ("POST", "/file/ticket"),
             ("GET", "/file/raw"),
             ("PUT", "/file/content"),

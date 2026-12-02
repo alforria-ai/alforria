@@ -388,6 +388,119 @@ async fn a_workflow_named_run_can_be_deleted() {
     assert_eq!(body["deleted"], true);
 }
 
+#[tokio::test]
+async fn agent_files_round_trip_in_both_scopes() {
+    let (ctx, dir) = fixture();
+    let repo = dir.path().join("repo");
+    let directory = urlencode(&repo.to_string_lossy());
+    let base = format!("/agent/file?directory={directory}");
+
+    let response = send(
+        &ctx,
+        "GET",
+        &format!("/agent/files?directory={directory}"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(list, json!([]));
+
+    let body = json!({
+        "name": "designer",
+        "scope": "project",
+        "description": "A product designer.",
+        "mode": "subagent",
+        "model": "anthropic/claude",
+        "temperature": 0.4,
+        "prompt": "You design things."
+    });
+    let response = send(&ctx, "PUT", &base, &body.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(saved["name"], "designer");
+    assert_eq!(saved["scope"], "project");
+
+    let path = repo.join(".opencode/agent/designer.md");
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content.contains("mode: subagent"));
+    assert!(content.ends_with("You design things.\n"));
+
+    let response = send(
+        &ctx,
+        "GET",
+        &format!("/agent/files?directory={directory}"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(list[0]["name"], "designer");
+    assert_eq!(list[0]["scope"], "project");
+
+    // An overwrite keeps the frontmatter the editor does not manage.
+    std::fs::write(
+        &path,
+        "---\ndescription: Old.\nmode: all\npermission:\n  edit: deny\n  bash: deny\n---\n\nOld prompt.\n",
+    )
+    .unwrap();
+    let response = send(
+        &ctx,
+        "PUT",
+        &base,
+        &json!({
+            "name": "designer",
+            "scope": "project",
+            "description": "A product designer.",
+            "mode": "subagent",
+            "prompt": "You design things.",
+            "overwrite": true
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content.contains("permission:"));
+    assert!(content.contains("edit: deny"));
+    assert!(content.contains("You design things."));
+
+    let response = send(&ctx, "GET", &format!("{base}&name=designer"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let read: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(read["fields"]["description"], "A product designer.");
+    assert_eq!(read["fields"]["mode"], "subagent");
+    assert_eq!(read["prompt"], "You design things.");
+
+    let response = send(&ctx, "GET", &format!("{base}&name=designer"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let read: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(read["content"], content);
+
+    let response = send(
+        &ctx,
+        "PUT",
+        &base,
+        &json!({
+            "name": "writer",
+            "scope": "global",
+            "description": "A writer.",
+            "mode": "primary",
+            "prompt": "Write plainly."
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(ctx.global_paths().config.join("agent/writer.md").is_file());
+
+    let response = send(&ctx, "DELETE", &format!("{base}&name=designer"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let deleted: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert!(!path.exists());
+}
+
 fn urlencode(value: &str) -> String {
     value
         .bytes()

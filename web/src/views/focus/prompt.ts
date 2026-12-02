@@ -32,6 +32,8 @@ export function fileParts(text: string, files: string[], attachments: Attachment
 export interface Draft {
   text: string
   files: string[]
+  /** Agents accepted from the `@` menu or typed as `@name`. Sent as agent parts. */
+  agents?: string[]
   attachments: Attachment[]
   directory: string
   agent: string
@@ -50,6 +52,7 @@ export function promptBody(d: Draft): PromptInput {
     parts: [
       { type: "text", text: d.text },
       ...(d.context ? [{ type: "text" as const, text: d.context }] : []),
+      ...(d.agents ?? []).map((name) => ({ type: "agent" as const, name })),
       ...fileParts(d.text, d.files, d.attachments, d.directory),
     ],
     agent: d.agent,
