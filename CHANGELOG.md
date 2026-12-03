@@ -7,6 +7,14 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-03
+
+### Added
+
+- Web UI: Settings → Agents is a master/detail roster with persona templates,
+  a prompt editor, project/global scope, and duplicate/delete. The composer
+  offers agents in the `@` popover and sends an agent part for a mention.
+
 ### Changed
 
 - A session that has seen outside content no longer replays its earlier
@@ -1293,7 +1301,8 @@ First release.
 - The Rust workspace: schema, LLM, core, server, TUI, embedded UI, and CLI
   crates.
 
-[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.8...HEAD
+[0.4.8]: https://github.com/alforria-ai/alforria/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/alforria-ai/alforria/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/alforria-ai/alforria/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/alforria-ai/alforria/compare/v0.4.4...v0.4.5
