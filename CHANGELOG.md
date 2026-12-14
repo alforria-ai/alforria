@@ -12,6 +12,10 @@ pre-1.0, so minor releases may include breaking changes.
 - `EngineSeams::custom_tools`: a program that embeds the server
   (`production_context`) can register its own tools. They follow the
   built-ins in the tool list and go through the same permission rules.
+- `ToolDef::trusted`: a tool the embedding program registers in the custom
+  slot and vouches for is not marked `external`, and its results do not mark
+  the session as having seen outside content. Custom and MCP tools stay
+  outside content by default.
 
 ## [0.4.8] - 2026-12-03
 

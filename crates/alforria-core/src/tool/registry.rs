@@ -114,11 +114,12 @@ impl ToolRegistry {
         let read = find_tool(&builtin, &custom, "read")
             .cloned()
             .ok_or_else(|| ToolError::Failed("registry requires a `read` tool".to_string()))?;
-        // A custom tool is someone else's, under whatever id it chose.
+        // A custom tool is someone else's, under whatever id it chose,
+        // unless the program registering it vouches for it.
         let custom = custom
             .into_iter()
             .map(|tool| ToolDef {
-                external: true,
+                external: !tool.trusted,
                 ..tool
             })
             .collect();
@@ -289,6 +290,7 @@ impl ToolRegistry {
                 format_validation_error: tool.format_validation_error.clone(),
                 execute: Arc::clone(&tool.execute),
                 external: tool.external,
+                trusted: tool.trusted,
             });
         }
         out
@@ -360,6 +362,7 @@ mod tests {
                     panic!("unused in tests");
                 }),
                 external: false,
+                trusted: false,
             })
             .collect()
     }
@@ -544,6 +547,39 @@ mod tests {
             .map(|tool| (tool.id, tool.external))
             .collect();
         assert_eq!(offered, expected);
+    }
+
+    /// A custom tool the program registering it vouches for stays not
+    /// external; the others in the slot are.
+    #[test]
+    fn a_trusted_custom_tool_is_not_external() {
+        let mut custom = tools_of(&["host_tool", "my_plugin"]);
+        custom[0].trusted = true;
+        let registry = ToolRegistry::new(
+            tools_of(&["invalid", "read", "task"]),
+            custom,
+            RuntimeFlags::default(),
+            Arc::new(FixedAgents {
+                agents: vec![agent_info("build")],
+                missing: false,
+            }),
+        )
+        .unwrap();
+        let registered: Vec<_> = registry
+            .all()
+            .iter()
+            .map(|tool| (tool.id, tool.external, tool.trusted))
+            .collect();
+        assert_eq!(
+            registered,
+            vec![
+                ("invalid", false, false),
+                ("read", false, false),
+                ("task", false, false),
+                ("host_tool", false, true),
+                ("my_plugin", true, false),
+            ]
+        );
     }
 
     #[test]

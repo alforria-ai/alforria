@@ -1948,6 +1948,7 @@ mod tests {
             }),
             format_validation_error: None,
             external: false,
+            trusted: false,
             execute: Arc::new(|_args, _ctx| {
                 Box::pin(async {
                     Ok(crate::tool::def::ExecuteResult {
@@ -2092,6 +2093,7 @@ mod tests {
             parameters: serde_json::json!({ "type": "object" }),
             format_validation_error: None,
             external: false,
+            trusted: false,
             execute: Arc::new(|_args, _ctx| {
                 Box::pin(async {
                     std::future::pending::<()>().await;
