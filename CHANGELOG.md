@@ -7,6 +7,12 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `EngineSeams::custom_tools`: a program that embeds the server
+  (`production_context`) can register its own tools. They follow the
+  built-ins in the tool list and go through the same permission rules.
+
 ## [0.4.8] - 2026-12-03
 
 ### Added
