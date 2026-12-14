@@ -284,6 +284,17 @@ pub fn fixture_with(
     password: Option<&str>,
     scripts: Vec<Script>,
 ) -> Fixture {
+    fixture_with_tools(host_config, password, scripts, Vec::new())
+}
+
+/// [`fixture_with`], with `custom_tools` handed to the engine as an
+/// embedder's ([`EngineSeams::custom_tools`]).
+pub fn fixture_with_tools(
+    host_config: impl FnOnce(&Dirs) -> Value,
+    password: Option<&str>,
+    scripts: Vec<Script>,
+    custom_tools: Vec<alforria_core::tool::def::ToolDef>,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     // Canonical, so directories compare equal to what the server resolves
     // (without Windows' `\\?\` prefix, which the server does not report).
@@ -311,6 +322,7 @@ pub fn fixture_with(
         input_models: Some(Arc::new(FixedInputModels)),
         share_http: None,
         env: alforria_server::engine::no_ambient_env(),
+        custom_tools,
         ..EngineSeams::default()
     };
     let mut ctx =

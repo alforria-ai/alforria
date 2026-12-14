@@ -839,6 +839,10 @@ pub struct EngineSeams {
     /// routes use. `None` is offline, with the sidecar under the context's
     /// data directory; the process entry point passes the real ones.
     pub libertai_endpoints: Option<alforria_core::libertai::auth::Endpoints>,
+    /// Tools an embedder registers beside the built-ins: the registry's
+    /// custom slot (`ToolRegistry::new`). They are offered and asked for
+    /// like every tool, under the same permission rules.
+    pub custom_tools: Vec<alforria_core::tool::def::ToolDef>,
 }
 
 /// See [`EngineSeams::env`].
@@ -1421,7 +1425,7 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
     let registry = Arc::new(
         ToolRegistry::new(
             builtin,
-            Vec::new(),
+            input.seams.custom_tools.clone(),
             RuntimeFlags {
                 client: client_env(),
                 enable_question_tool: bool_env("OPENCODE_ENABLE_QUESTION_TOOL"),
