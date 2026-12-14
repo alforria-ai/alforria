@@ -247,6 +247,9 @@ struct Inner {
     /// alforria extension: the calls of this turn that ran a tool which is
     /// not the engine's own ([`Handle::report_external_tool`]).
     external_calls: Mutex<std::collections::HashSet<String>>,
+    /// alforria extension: the calls of this turn that ran a tool the
+    /// embedding program vouches for ([`Handle::report_trusted_tool`]).
+    trusted_calls: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The processor handle (processor.ts:54-62): the message under
@@ -323,6 +326,7 @@ impl Processor {
                 model: input.model,
                 session_id: input.session_id,
                 external_calls: Mutex::default(),
+                trusted_calls: Mutex::default(),
             }),
         }
     }
@@ -713,6 +717,26 @@ impl Handle {
             .insert(call_id.to_string());
     }
 
+    /// alforria extension: the call `call_id` runs a tool the embedding
+    /// program vouches for (`ToolDef::trusted`). Said by the code that runs
+    /// it (`session::tools`), before it runs
+    /// (`tool::outside::ToolResult::trusted`).
+    pub fn report_trusted_tool(&self, call_id: &str) {
+        self.inner
+            .trusted_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(call_id.to_string());
+    }
+
+    fn is_trusted_call(&self, call_id: &str) -> bool {
+        self.inner
+            .trusted_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(call_id)
+    }
+
     fn is_external_call(&self, call_id: &str) -> bool {
         self.inner
             .external_calls
@@ -843,6 +867,7 @@ impl Handle {
                 call_id: Some(tool_call_id),
                 tool: tool_name(&part),
                 external: self.is_external_call(tool_call_id),
+                trusted: self.is_trusted_call(tool_call_id),
                 input: &Value::Object(input.clone()),
                 metadata: Some(&output.metadata),
                 output: &output.output,
@@ -1911,6 +1936,7 @@ impl Handle {
                         call_id: Some(tool_call_id),
                         tool: tool_name(&part),
                         external: self.is_external_call(tool_call_id),
+                        trusted: self.is_trusted_call(tool_call_id),
                         input: &Value::Object(input.clone()),
                         metadata: None,
                         output: message,

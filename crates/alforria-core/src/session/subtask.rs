@@ -295,6 +295,7 @@ impl SessionSubtask {
                 call_id: Some(&call_id),
                 tool: "task",
                 external: false,
+                trusted: false,
                 input: &task_args,
                 metadata: noted_metadata,
                 output: &noted_output,

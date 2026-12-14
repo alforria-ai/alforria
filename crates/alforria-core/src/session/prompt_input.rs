@@ -631,6 +631,7 @@ pub fn resolve_model_prompt_parts(
                 call_id: Some(&call),
                 tool: "read",
                 external: false,
+                trusted: false,
                 input: &input,
                 metadata: None,
                 output: "",

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use support::{body_json, call, fixture_with_tools, tool_turn, urlencode, Dirs, Fixture};
 
 /// A tool that asks for its own permission, then answers `echoed`.
-fn host_echo() -> ToolDef {
+fn host_echo(trusted: bool) -> ToolDef {
     ToolDef {
         id: "host_echo",
         description: "Echo, from the embedder.".into(),
@@ -37,6 +37,7 @@ fn host_echo() -> ToolDef {
             })
         }),
         external: false,
+        trusted,
     }
 }
 
@@ -50,16 +51,26 @@ fn config(permission: Value) -> impl FnOnce(&Dirs) -> Value {
 }
 
 fn fixture(permission: Value) -> Fixture {
+    fixture_trusting(permission, false)
+}
+
+fn fixture_trusting(permission: Value, trusted: bool) -> Fixture {
     fixture_with_tools(
         config(permission),
         None,
         vec![tool_turn("call_1", "host_echo", json!({}))],
-        vec![host_echo()],
+        vec![host_echo(trusted)],
     )
 }
 
 /// Runs one prompt in a new session and returns its first tool part.
 async fn run(f: &Fixture) -> Value {
+    run_session(f).await.1
+}
+
+/// Runs one prompt in a new session: the session id and its first tool
+/// part.
+async fn run_session(f: &Fixture) -> (String, Value) {
     let directory = format!(
         "directory={}",
         urlencode(&f.dirs.repo.display().to_string())
@@ -97,13 +108,14 @@ async fn run(f: &Fixture) -> Value {
         .await,
     )
     .await;
-    messages
+    let part = messages
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|message| message["parts"].as_array().unwrap().clone())
         .find(|part| part["type"] == "tool")
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null);
+    (session, part)
 }
 
 /// The tools the model is offered on the first request, after the
@@ -165,4 +177,17 @@ async fn an_embedder_tool_asks_under_the_permission_rules() {
     assert_eq!(part["state"]["status"], "error", "{part}");
     let error = part["state"]["error"].as_str().unwrap();
     assert!(error.contains("denied automatically"), "{error}");
+}
+
+/// An embedder's tool answers with outside content unless the embedder
+/// vouches for it (`ToolDef::trusted`).
+#[tokio::test]
+async fn only_a_trusted_embedder_tool_leaves_the_session_unmarked() {
+    for trusted in [false, true] {
+        let f = fixture_trusting(json!({}), trusted);
+        let (session, part) = run_session(&f).await;
+        assert_eq!(part["state"]["status"], "completed", "{part}");
+        let marks = f.ctx.sessions.marks(&session).unwrap();
+        assert_eq!(marks.outside_content, !trusted, "trusted: {trusted}");
+    }
 }

@@ -234,6 +234,8 @@ pub async fn resolve(
                     // the marking of its result (`tool::outside`).
                     if tool.external {
                         processor.report_external_tool(&call_id);
+                    } else if tool.trusted {
+                        processor.report_trusted_tool(&call_id);
                     }
                     let ask = PermissionAdapter {
                         permission: permission.clone(),
@@ -977,6 +979,7 @@ mod mcp_tests {
             }),
             format_validation_error: None,
             external: false,
+            trusted: false,
             execute: Arc::new(|_args, _ctx| {
                 Box::pin(async {
                     Ok(crate::tool::def::ExecuteResult {
@@ -997,6 +1000,7 @@ mod mcp_tests {
             }),
             format_validation_error: None,
             external: false,
+            trusted: false,
             execute: Arc::new(|_args, _ctx| {
                 Box::pin(async {
                     Ok(crate::tool::def::ExecuteResult {

@@ -1115,6 +1115,7 @@ mod tests {
                     call_id: None,
                     tool: TOOL_ID,
                     external: false,
+                    trusted: false,
                     input: &args,
                     metadata: Some(&result.metadata),
                     output: &result.output,

@@ -48,6 +48,12 @@ pub struct ToolDef {
     /// (`ToolRegistry::new` sets it). What it answers was written
     /// elsewhere, whatever its id (`tool::outside::classify_result`).
     pub external: bool,
+    /// alforria extension: the program that registers this tool in the
+    /// custom slot vouches for what it answers. The registry leaves it not
+    /// `external`, and its results are not outside content. Only for the
+    /// embedding program's own tools; never set for an MCP server's or a
+    /// plugin's.
+    pub trusted: bool,
 }
 
 impl std::fmt::Debug for ToolDef {
@@ -421,6 +427,7 @@ where
         format_validation_error,
         execute: wrapped,
         external: false,
+        trusted: false,
     }
 }
 

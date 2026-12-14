@@ -616,6 +616,7 @@ fn hanging_def(id: &'static str) -> crate::tool::def::ToolDef {
         parameters: serde_json::json!({ "type": "object" }),
         format_validation_error: None,
         external: false,
+        trusted: false,
         execute: Arc::new(|_args, _ctx| {
             Box::pin(async {
                 std::future::pending::<()>().await;

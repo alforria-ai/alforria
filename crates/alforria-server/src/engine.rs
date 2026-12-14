@@ -841,7 +841,8 @@ pub struct EngineSeams {
     pub libertai_endpoints: Option<alforria_core::libertai::auth::Endpoints>,
     /// Tools an embedder registers beside the built-ins: the registry's
     /// custom slot (`ToolRegistry::new`). They are offered and asked for
-    /// like every tool, under the same permission rules.
+    /// like every tool, under the same permission rules. What they answer
+    /// is outside content unless the def is `trusted`.
     pub custom_tools: Vec<alforria_core::tool::def::ToolDef>,
 }
 

@@ -196,9 +196,15 @@ pub fn classify(tool: &str) -> Outside {
 /// written elsewhere whatever it is called — an MCP tool is keyed
 /// `<server>_<tool>`, which can spell a built-in's name (`apply_patch`,
 /// `plan_exit`, `session_search`), and must not be read as that built-in.
+///
+/// A tool the embedding program vouches for ([`ToolResult::trusted`]) is
+/// [`Outside::Never`]; `external` wins over it.
 pub fn classify_result(result: &ToolResult<'_>) -> Outside {
     if result.external {
         return Outside::Always;
+    }
+    if result.trusted {
+        return Outside::Never;
     }
     classify(result.tool)
 }
@@ -213,6 +219,9 @@ pub struct ToolResult<'a> {
     /// plugin's (`ToolDef::external`). Said by whoever ran it, never
     /// worked out from the name.
     pub external: bool,
+    /// The tool is the embedding program's own, and it vouches for what
+    /// the tool answers (`ToolDef::trusted`). Said by whoever ran it.
+    pub trusted: bool,
     pub input: &'a Value,
     pub metadata: Option<&'a Value>,
     pub output: &'a str,
@@ -328,9 +337,29 @@ mod tests {
             call_id: None,
             tool,
             external: false,
+            trusted: false,
             input,
             metadata: Some(metadata),
             output: "",
+        }
+    }
+
+    /// A tool the embedding program vouches for is never outside content,
+    /// whatever its name; one said to be external is, even when vouched for.
+    #[test]
+    fn a_trusted_tool_is_never_outside_unless_external() {
+        let none = json!({});
+        for tool in ["host_tool", "webfetch"] {
+            let trusted = ToolResult {
+                trusted: true,
+                ..result(tool, &none, &none)
+            };
+            assert_eq!(classify_result(&trusted), Outside::Never, "{tool}");
+            let external = ToolResult {
+                external: true,
+                ..trusted
+            };
+            assert_eq!(classify_result(&external), Outside::Always, "{tool}");
         }
     }
 
@@ -539,6 +568,7 @@ mod tests {
                                 call_id: None,
                                 tool,
                                 external: false,
+                                trusted: false,
                                 input,
                                 metadata: None,
                                 output,
