@@ -884,8 +884,16 @@ pub async fn run_loop(
                             } else {
                                 unfinished_responses += 1;
                             }
-                            if unfinished_responses >= MAX_UNFINISHED_RESPONSES {
-                                fail_unfinished(deps, session_id, message)?;
+                            let limit = if crate::session::retry::disabled(
+                                &deps.config,
+                                &model.llm.provider_id,
+                            ) {
+                                1
+                            } else {
+                                MAX_UNFINISHED_RESPONSES
+                            };
+                            if unfinished_responses >= limit {
+                                fail_unfinished(deps, session_id, message, limit)?;
                                 Outcome::Break
                             } else {
                                 Outcome::Continue
@@ -1272,11 +1280,14 @@ fn fail_unfinished(
     deps: &LoopDeps,
     session_id: &str,
     mut message: V1Message,
+    limit: u32,
 ) -> Result<(), LoopError> {
     let error = AssistantError::Unknown {
-        message: format!(
-            "The provider ended {MAX_UNFINISHED_RESPONSES} responses in a row without finishing them"
-        ),
+        message: if limit == 1 {
+            "The provider ended its response without finishing it".to_string()
+        } else {
+            format!("The provider ended {limit} responses in a row without finishing them")
+        },
         r#ref: None,
     };
     if let V1Message::Assistant { error: slot, .. } = &mut message {

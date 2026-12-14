@@ -897,6 +897,10 @@ pub struct ProviderOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub chunk_timeout: Option<TimeoutSetting>,
+    /// alforria extension: `true` sends each of this provider's requests
+    /// once (`session::retry::disabled`).
+    #[serde(rename = "noRetry", default, skip_serializing_if = "Option::is_none")]
+    pub no_retry: Option<bool>,
     /// `Record<string, Any>` rest (via flatten).
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

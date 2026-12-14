@@ -1855,6 +1855,109 @@ mod tests {
         );
     }
 
+    fn no_retry_config() -> Value {
+        json!({ "provider": { "anthropic": { "options": { "noRetry": true } } } })
+    }
+
+    fn server_error() -> LlmError {
+        LlmError {
+            module: "ProviderShared".to_string(),
+            method: "request".to_string(),
+            reason: LlmErrorReason::ProviderInternal {
+                message: "Internal Server Error".to_string(),
+                status: 500.0,
+                retry_after_ms: None,
+                provider_metadata: None,
+                http: None,
+            },
+        }
+    }
+
+    fn malformed_tool_call() -> LlmError {
+        alforria_llm::protocols::shared::parse_tool_input("openai-chat", "write", "{\"path\":")
+            .unwrap_err()
+    }
+
+    fn assistant_error(message: &WithParts) -> Option<AssistantError> {
+        match &message.info {
+            V1Message::Assistant { error, .. } => error.clone(),
+            other => panic!("expected an assistant message, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retried_errors_are_sent_once_with_no_retry() {
+        for (name, error) in [
+            ("e2e-no-retry-500", server_error()),
+            ("e2e-no-retry-429", rate_limit_after("0")),
+            ("e2e-no-retry-tool-json", malformed_tool_call()),
+        ] {
+            let e = engine_with_config(
+                name,
+                vec![vec![Err(error)], text_stream("never sent")],
+                no_retry_config(),
+            );
+            let session = create_engine_session(&e);
+            let done = run_prompt(&e, prompt_input(&session.id, "hello")).await;
+            assert_eq!(e.llm.calls(), 1, "{name}");
+            assert!(assistant_error(&done).is_some(), "{name}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retried_errors_are_retried_without_no_retry() {
+        for (name, error) in [
+            ("e2e-retry-500", server_error()),
+            ("e2e-retry-tool-json", malformed_tool_call()),
+        ] {
+            let e = engine(name, vec![vec![Err(error)], text_stream("recovered")]);
+            let session = create_engine_session(&e);
+            let done = run_prompt(&e, prompt_input(&session.id, "hello")).await;
+            assert_eq!(e.llm.calls(), 2, "{name}");
+            assert_eq!(text_of(&done), "recovered", "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_response_ends_the_turn_with_no_retry() {
+        let e = engine_with_config("e2e-no-retry-unfinished", Vec::new(), no_retry_config());
+        let session = create_engine_session(&e);
+        let done = run_prompt(&e, prompt_input(&session.id, "hello")).await;
+        assert_eq!(e.llm.calls(), 1);
+        let Some(AssistantError::Unknown { message, .. }) = assistant_error(&done) else {
+            panic!("expected the turn to fail")
+        };
+        assert!(message.contains("without finishing"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_subagent_is_not_resumed_with_no_retry() {
+        let e = engine_with_config(
+            "e2e-no-retry-subagent",
+            vec![
+                task_call(),
+                rejected(),
+                text_stream("parent continues"),
+                text_stream("never sent"),
+            ],
+            no_retry_config(),
+        );
+        let session = create_engine_session(&e);
+        let done = run_prompt(&e, prompt_input(&session.id, "spawn a subagent")).await;
+        assert_eq!(e.llm.calls(), 3, "child once, then the parent");
+        assert_eq!(text_of(&done), "parent continues");
+        let child = child_of(&e, &session.id);
+        let users = e
+            .services
+            .messages
+            .stream(&child)
+            .unwrap()
+            .iter()
+            .filter(|message| matches!(message.info, V1Message::User { .. }))
+            .count();
+        assert_eq!(users, 1, "the child got no resume note");
+    }
+
     // ------------------------------------------------------------------
     // 8. Doom loop — three identical tool calls ask
     // ------------------------------------------------------------------

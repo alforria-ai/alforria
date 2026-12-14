@@ -509,9 +509,7 @@ impl LlmStreamImpl {
     fn stream_with_sender(&self, input: StreamInput) -> LlmEventStream {
         let sender = self.sender.clone();
         let request = build_request(sender.as_ref(), &input);
-        // The transport retries as often as the caller asked, and not at
-        // all when it did not say.
-        let retries = input.retries.unwrap_or(0);
+        let retries = transport_retries(&input);
         futures::stream::once(async move {
             match sender
                 .send_with_retries(request, tokio_util::sync::CancellationToken::new(), retries)
@@ -538,9 +536,7 @@ impl LlmStream for LlmStreamImpl {
     ) -> LlmEventStream {
         let sender = self.sender.clone();
         let request = build_request(sender.as_ref(), &input);
-        // The transport retries as often as the caller asked, and not at
-        // all when it did not say.
-        let retries = input.retries.unwrap_or(0);
+        let retries = transport_retries(&input);
         futures::stream::once(async move {
             match sender.send_with_retries(request, cancel, retries).await {
                 Ok(stream) => dispatch_tool_calls(stream, input.tools),
@@ -550,6 +546,16 @@ impl LlmStream for LlmStreamImpl {
         .flatten()
         .boxed()
     }
+}
+
+/// How often the transport may retry: as often as the caller asked, and not
+/// at all when it did not say or when the model's options (its provider's
+/// merged in) set `noRetry` (`session::retry::disabled`).
+fn transport_retries(input: &StreamInput) -> u32 {
+    if input.model.options.get("noRetry") == Some(&Value::Bool(true)) {
+        return 0;
+    }
+    input.retries.unwrap_or(0)
 }
 
 fn build_request(sender: &dyn LlmRequestSender, input: &StreamInput) -> LlmRequest {
@@ -879,6 +885,31 @@ mod tests {
     use alforria_llm::schema::ids::FinishReason;
 
     use super::*;
+
+    #[tokio::test]
+    async fn no_retry_turns_the_transport_retries_off() {
+        let e = crate::session::test_support::engine(
+            "llm-no-retry-transport",
+            vec![crate::session::test_support::text_stream("hi")],
+        );
+        let session = crate::session::test_support::create_engine_session(&e);
+        e.prompt
+            .prompt(crate::session::e2e::prompt_input_for(
+                "msg_user1",
+                &session.id,
+                "hello",
+            ))
+            .await
+            .unwrap();
+        let mut input = e.llm.input(0);
+        input.retries = Some(2);
+        assert_eq!(transport_retries(&input), 2);
+        input
+            .model
+            .options
+            .insert("noRetry".to_string(), Value::Bool(true));
+        assert_eq!(transport_retries(&input), 0);
+    }
 
     /// The provider's `step-finish` waits for the forked tool execution —
     /// the processor's step-finish snapshot must see the tool's writes —
