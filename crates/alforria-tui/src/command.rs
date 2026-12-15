@@ -422,6 +422,11 @@ pub fn registry(app: &App) -> Vec<CommandInfo> {
         command.slash_name = Some("workflows");
         command
     });
+    commands.push({
+        let mut command = CommandInfo::new("approvals.open", "Remembered approvals", "Session");
+        command.slash_name = Some("approvals");
+        command
+    });
     if route_is_session(app) {
         let mut command = CommandInfo::new("shells.open", "Background shells", "Session");
         command.slash_name = Some("shells");
@@ -1025,6 +1030,11 @@ pub fn run(app: &mut App, name: &str) -> Vec<Effect> {
         "workflows.open" => {
             clear_dialog(app);
             return crate::ui::workflows::toggle(app);
+        }
+        "approvals.open" => {
+            let mut effects = crate::ui::dialogs::open(app, PendingDialog::Approvals);
+            effects.push(Effect::ApprovalsRefresh);
+            return effects;
         }
         "shells.open" => {
             if let Some(effects) = crate::ui::session::shells::open(app) {

@@ -324,6 +324,25 @@ try {
       "Esc closes the model picker back to its button",
     )
 
+    // An "always" answer is remembered for the project, and can be taken back.
+    await p.goto(`${UI}/#/`)
+    const asked = p.locator(".q-list .slip", { hasText: "Audit secrets in .env" })
+    await asked.click()
+    await p.waitForTimeout(700)
+    check((await asked.locator(".pattern-note").textContent())?.includes("in this project"), "the ask says how long")
+    await asked.locator('[data-verdict="always"]').click()
+    await p.waitForTimeout(1500)
+    await p.goto(`${UI}/#/settings/permissions`)
+    const approval = p.locator(".spec .row.approval")
+    await approval.waitFor()
+    check((await approval.textContent())?.includes("ferrite-cli"), "Settings lists the remembered approval")
+    if (process.env.E2E_SHOTS) await p.screenshot({ path: join(process.env.E2E_SHOTS, "approval.png"), fullPage: true })
+    const approvalA11y = await a11y(p)
+    check(!approvalA11y.length, `permission settings have no serious a11y violations ${approvalA11y.join(" ")}`)
+    await approval.getByRole("button", { name: /^Forget/ }).click()
+    await approval.waitFor({ state: "detached", timeout: 5000 })
+    check(true, "forgetting it takes it away")
+
     // Providers: LibertAI leads and offers a browser sign-in.
     await p.goto(`${UI}/#/settings/providers`)
     const first = p.locator(".spec.providers .row:not(.head)").first()

@@ -567,6 +567,18 @@ fn select(
     }
 }
 
+/// How long an "always" holds: the server remembers it for the project,
+/// unless there is none (a folder outside any repository) or the ask is about
+/// this run only.
+fn lasting(app: &App, request: &PermissionV1Request) -> &'static str {
+    let project = app.state.project.project_id.as_deref();
+    if request.permission == "doom_loop" || matches!(project, None | Some("global")) {
+        "until Alforria is restarted"
+    } else {
+        "in this project (/approvals to undo)"
+    }
+}
+
 /// The option row + the rendered line count.
 fn option_row(state: &PermissionState, theme: &Theme) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -692,14 +704,18 @@ fn layout(app: &App) -> (Vec<Line<'static>>, std::ops::Range<usize>, Option<usiz
             } else if request.always.len() == 1 && request.always[0] == "*" {
                 rows.push(Line::styled(
                     format!(
-                        "  This will allow {} until Alforria is restarted.",
-                        request.permission
+                        "  This will allow {} {}.",
+                        request.permission,
+                        lasting(app, &request)
                     ),
                     Style::new().fg(theme.text_muted.to_color()),
                 ));
             } else {
                 rows.push(Line::styled(
-                    "  This will allow the following patterns until Alforria is restarted",
+                    format!(
+                        "  This will allow the following patterns {}",
+                        lasting(app, &request)
+                    ),
                     Style::new().fg(theme.text_muted.to_color()),
                 ));
                 // `gap={1}` between the heading and the pattern list

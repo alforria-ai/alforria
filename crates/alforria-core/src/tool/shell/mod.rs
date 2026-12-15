@@ -29,7 +29,7 @@ use crate::tool::def::{
     define, Agents, BoxFuture, ExecuteResult, InstanceContext, MetadataInput, ToolCtxRef, ToolDef,
 };
 use crate::tool::error::ToolError;
-use crate::tool::external_directory::contains_path;
+use crate::tool::external_directory::{always_glob, contains_path, outside_target};
 use crate::tool::shell::parse::{CommandNode, Part};
 use crate::tool::truncate::Truncate;
 
@@ -773,6 +773,7 @@ pub async fn collect(
                 if contains_path(&resolved, instance) {
                     continue;
                 }
+                let resolved = outside_target(&resolved);
                 let directory = is_dir(&resolved).await;
                 // A guess about an unknown command only counts when it names
                 // something real (`grep -r /api/v1 .` does not).
@@ -852,7 +853,7 @@ pub async fn collect_redirects(
     for redirect in redirects {
         if let Some(resolved) = arg_path(&redirect.target, cwd, ps, shell) {
             if !is_sink(&resolved) && !contains_path(&resolved, instance) {
-                scan.push_dir(dirname(&resolved).display().to_string());
+                scan.push_dir(dirname(&outside_target(&resolved)).display().to_string());
             }
         }
         // Whatever the statement's shape (`> f`, `cd x > f`, `{ …; } > f`,
@@ -879,11 +880,18 @@ async fn ask(ctx: &ToolCtxRef<'_>, scan: &Scan, command: &str) -> Result<(), Too
                     .replace('\\', "/")
             })
             .collect::<Vec<_>>();
+        let mut always: Vec<String> = Vec::new();
+        for dir in &directories {
+            let glob = always_glob(Path::new(dir));
+            if !always.contains(&glob) {
+                always.push(glob);
+            }
+        }
         ctx.ask
             .ask(crate::tool::def::AskRequest {
                 permission: "external_directory".to_string(),
                 patterns: globs.clone(),
-                always: globs.clone(),
+                always,
                 metadata: json!({
                     "command": command,
                     "directories": directories,
@@ -1602,7 +1610,7 @@ impl ShellTool {
                         .map_err(|e| ToolError::Failed(e.to_string()))?;
                     collect_redirects(&mut scan, &redirects, &cwd, ps, &shell, ctx.instance).await;
                     if !contains_path(&cwd, ctx.instance) {
-                        scan.push_dir(cwd.display().to_string());
+                        scan.push_dir(outside_target(&cwd).display().to_string());
                     }
                     ask(&ctx, &scan, &params.command).await?;
 

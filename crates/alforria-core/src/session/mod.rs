@@ -2,6 +2,7 @@
 //! (spec §2.1) replacing TS's Effect layers.
 
 pub mod agents;
+pub mod approvals;
 pub mod background;
 pub mod caller;
 pub mod commands;
@@ -183,6 +184,7 @@ impl SessionServices {
                 sessions.started_by_outside_input(session_id)
             })
         }));
+        permission.set_saved(approvals::SavedApprovals::new(storage.clone()));
         let question = Arc::new(QuestionService::new(events.clone()));
         let credentials = Arc::new(crate::credential::CredentialStore::new(
             storage.clone(),

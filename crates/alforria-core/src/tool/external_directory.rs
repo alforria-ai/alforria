@@ -120,12 +120,57 @@ fn dirname(path: &Path) -> &Path {
     }
 }
 
+/// The temporary directories, where every tool and agent keeps its own
+/// subdirectory. Not one that holds the home directory, or everything.
+fn temp_roots() -> Vec<std::path::PathBuf> {
+    let home = dirs::home_dir();
+    let mut roots = vec![crate::git::lexical_normalize(&std::env::temp_dir())];
+    if cfg!(unix) {
+        roots.push("/tmp".into());
+    }
+    roots.retain(|root| {
+        root.is_absolute()
+            && root.parent().is_some()
+            && !home.as_deref().is_some_and(|home| fs_contains(root, home))
+    });
+    roots
+}
+
+/// What an outside `path` is asked about as: itself, or where it really is
+/// for a link that leads out of a temporary directory. An "always" covers the
+/// whole of one ([`always_glob`]), and must not reach through such a link.
+pub(crate) fn outside_target(path: &Path) -> std::path::PathBuf {
+    let path = crate::git::lexical_normalize(path);
+    let Some(root) = temp_roots().into_iter().find(|r| fs_contains(r, &path)) else {
+        return path;
+    };
+    let real = real_path(&path);
+    if fs_contains(&real_path(&root), &real) {
+        path
+    } else {
+        real
+    }
+}
+
+fn glob_of(dir: &Path) -> String {
+    dir.join("*").to_string_lossy().replace('\\', "/")
+}
+
+/// The pattern an "always" remembers for `dir` (alforria extension): the
+/// directory, as upstream, or the whole temporary directory it is in. Its
+/// subdirectories are made up as work goes, so one by one they would be asked
+/// about without end.
+pub(crate) fn always_glob(dir: &Path) -> String {
+    let root = temp_roots().into_iter().find(|root| fs_contains(root, dir));
+    glob_of(root.as_deref().unwrap_or(dir))
+}
+
 /// `assertExternalDirectory` (external-directory.ts:15-45).
 ///
 /// Returns `false` (no-op) when `target` is `None`, `options.bypass` is
 /// set, or the path is inside the instance (`containsPath`). Otherwise asks
-/// permission `"external_directory"` with `patterns = always =
-/// ["{dir}/*"]` and metadata `{ filepath, parentDir }`, returning `true`.
+/// permission `"external_directory"` with `patterns = ["{dir}/*"]`, `always`
+/// from [`always_glob`] and metadata `{ filepath, parentDir }`, returning `true`.
 pub async fn assert_external_directory(
     ctx: &ToolCtxRef<'_>,
     target: Option<&str>,
@@ -160,7 +205,7 @@ pub async fn assert_external_directory(
     let resolved = if lexically_inside {
         real_path(&normalized)
     } else {
-        normalized
+        outside_target(&normalized)
     };
     let full = resolved.as_path();
 
@@ -168,13 +213,11 @@ pub async fn assert_external_directory(
         Kind::Directory => full,
         Kind::File => dirname(full),
     };
-    let glob = dir.join("*").to_string_lossy().replace('\\', "/");
-
     ctx.ask
         .ask(AskRequest {
             permission: "external_directory".to_string(),
-            patterns: vec![glob.clone()],
-            always: vec![glob],
+            patterns: vec![glob_of(dir)],
+            always: vec![always_glob(dir)],
             metadata: json!({
                 "filepath": target,
                 "parentDir": dir.to_string_lossy().to_string(),
@@ -245,6 +288,23 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn always_covers_the_temporary_directory_and_no_link_out_of_it() {
+        assert_eq!(always_glob(Path::new("/tmp/a/b")), "/tmp/*");
+        assert_eq!(always_glob(Path::new("/opt/cuda")), "/opt/cuda/*");
+        assert_eq!(always_glob(Path::new("/tmpfoo/a")), "/tmpfoo/a/*");
+        let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let link = tmp.path().join("etc");
+        std::os::unix::fs::symlink("/etc", &link).unwrap();
+        assert_eq!(
+            outside_target(&link.join("hosts")),
+            real_path(Path::new("/etc/hosts"))
+        );
+        let inside = tmp.path().join("new/file");
+        assert_eq!(outside_target(&inside), inside);
+    }
+
     #[test]
     fn contains_path_boundary() {
         let ctx = InstanceContext {
@@ -313,7 +373,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].permission, "external_directory");
         assert_eq!(requests[0].patterns, vec!["/tmp/outside/*".to_string()]);
-        assert_eq!(requests[0].always, vec!["/tmp/outside/*".to_string()]);
+        assert_eq!(requests[0].always, vec!["/tmp/*".to_string()]);
         assert_eq!(
             requests[0].metadata,
             serde_json::json!({

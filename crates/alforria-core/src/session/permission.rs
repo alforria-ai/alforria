@@ -38,6 +38,7 @@ use tokio::sync::oneshot;
 
 use crate::event::bus::{EventBus, PublishOptions};
 use crate::event::definition::Definition;
+use crate::session::approvals::SavedApprovals;
 use crate::session::ids;
 use crate::session::processor::AskPermission;
 use crate::tool::def::{AskRequest, BoxFuture};
@@ -181,6 +182,27 @@ pub struct PermissionService {
     /// Whether a session carries text from outside (alforria extension,
     /// [`crate::session::store::carries_untrusted_input`]). Unset: none do.
     untrusted: Mutex<Option<UntrustedLookup>>,
+    /// The `always` answers kept across restarts (alforria extension).
+    /// Unset: all of them live in [`State::approved`], as upstream.
+    saved: std::sync::OnceLock<SavedApprovals>,
+}
+
+/// `policy`'s answer with the standing approvals: those `approved` in this
+/// process count as upstream's do, the `saved` ones only where the answer is
+/// still `ask` ([`super::approvals`]).
+fn judge(
+    policy: &crate::tool::permission::Policy,
+    approved: &PermissionV1Ruleset,
+    saved: &PermissionV1Ruleset,
+    permission: &str,
+    pattern: &str,
+) -> PermissionV1Rule {
+    let policy = policy.with_approvals(approved);
+    let rule = policy.evaluate(permission, pattern);
+    if rule.action != PermissionV1Action::Ask || saved.is_empty() {
+        return rule;
+    }
+    policy.with_approvals(saved).evaluate(permission, pattern)
 }
 
 /// See [`PermissionService::set_untrusted_lookup`].
@@ -220,7 +242,27 @@ impl PermissionService {
             state: Mutex::new(State::default()),
             unattended: Mutex::new(None),
             untrusted: Mutex::new(None),
+            saved: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Keep `always` answers across restarts. Set once, when the engine is
+    /// wired.
+    pub fn set_saved(&self, saved: SavedApprovals) {
+        let _ = self.saved.set(saved);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn saved_for_test(&self) -> &SavedApprovals {
+        self.saved.get().expect("set")
+    }
+
+    /// Read outside the state lock: it goes to the database.
+    fn saved_rules(&self, session_id: &str) -> PermissionV1Ruleset {
+        self.saved
+            .get()
+            .map(|saved| saved.rules(session_id))
+            .unwrap_or_default()
     }
 
     /// Tell the service which sessions carry text from outside (a webhook
@@ -419,6 +461,11 @@ impl PermissionService {
                 .cloned()
                 .collect(),
         };
+        let saved = if untrusted {
+            PermissionV1Ruleset::new()
+        } else {
+            self.saved_rules(&input.session_id)
+        };
         {
             let state = self.lock_state();
             let none = PermissionV1Ruleset::new();
@@ -426,9 +473,7 @@ impl PermissionService {
             let approved = if untrusted { &none } else { &state.approved };
             for pattern in &input.patterns {
                 // A standing approval counts in every reading of the policy.
-                let rule = policy
-                    .with_approvals(approved)
-                    .evaluate(&input.permission, pattern);
+                let rule = judge(policy, approved, &saved, &input.permission, pattern);
                 match rule.action {
                     PermissionV1Action::Deny => {
                         let ruleset = policy.rules_for(&input.permission);
@@ -500,11 +545,33 @@ impl PermissionService {
         result
     }
 
+    /// Save an `always` for the session's project: whether it was, and the
+    /// project's saved approvals with it.
+    fn remember(&self, input: &PermissionV1ReplyInput) -> (bool, PermissionV1Ruleset) {
+        let nothing = (false, PermissionV1Ruleset::new());
+        if input.reply != PermissionV1Reply::Always {
+            return nothing;
+        }
+        let asked = self
+            .lock_state()
+            .pending
+            .iter()
+            .find(|entry| entry.info.id == input.request_id)
+            .map(|entry| entry.info.clone());
+        let (Some(asked), Some(saved)) = (asked, self.saved.get()) else {
+            return nothing;
+        };
+        let remembered = saved.add(&asked.session_id, &asked.permission, &asked.always);
+        (remembered, saved.rules(&asked.session_id))
+    }
+
     /// `reply` (permission/index.ts:109-167 — binding). State mutation
     /// happens under the lock; publishes run after it is released — the
     /// bus invokes listeners synchronously, so publishing while holding
     /// the state lock can deadlock re-entrant callers.
     pub fn reply(&self, input: PermissionV1ReplyInput) -> Result<(), PermissionError> {
+        // Saved before the lock is taken, see `saved_rules`.
+        let (remembered, saved) = self.remember(&input);
         let mut state = self.lock_state();
         let position = state
             .pending
@@ -558,12 +625,16 @@ impl PermissionService {
                 // request of the same session whose patterns are all allowed
                 // now (153-166) — evaluated against `approved`, and
                 // against the policy each was asked under.
-                for pattern in &existing.info.always {
-                    state.approved.push(PermissionV1Rule {
-                        permission: existing.info.permission.clone(),
-                        pattern: pattern.clone(),
-                        action: PermissionV1Action::Allow,
-                    });
+                // alforria extension: unless they were saved for the project
+                // (`remember`), and count from there.
+                if !remembered {
+                    for pattern in &existing.info.always {
+                        state.approved.push(PermissionV1Rule {
+                            permission: existing.info.permission.clone(),
+                            pattern: pattern.clone(),
+                            action: PermissionV1Action::Allow,
+                        });
+                    }
                 }
                 let approved = state.approved.clone();
                 let session_id = existing.info.session_id.clone();
@@ -579,11 +650,12 @@ impl PermissionService {
                         // Without ceilings this adds nothing: an approval
                         // that allows the pattern is the last word of the
                         // written list too.
-                        let policy = entry.policy.with_approvals(&approved);
+                        let permission = &entry.info.permission;
                         entry.info.patterns.iter().all(|pattern| {
-                            evaluate(&entry.info.permission, pattern, &[&approved]).action
+                            evaluate(permission, pattern, &[&approved, &saved]).action
                                 == PermissionV1Action::Allow
-                                && policy.evaluate(&entry.info.permission, pattern).action
+                                && judge(&entry.policy, &approved, &saved, permission, pattern)
+                                    .action
                                     == PermissionV1Action::Allow
                         })
                     })

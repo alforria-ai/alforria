@@ -240,6 +240,8 @@ pub enum PendingDialog {
     Shells {
         session_id: String,
     },
+    /// What "always" answers allow in this project (alforria extension).
+    Approvals,
     /// One of them: its latest output, and the button that stops it.
     Shell {
         session_id: String,
@@ -732,6 +734,11 @@ pub enum Effect {
     ShellKill {
         session_id: String,
         shell_id: String,
+    },
+    /// Read the project's remembered approvals.
+    ApprovalsRefresh,
+    ApprovalForget {
+        id: String,
     },
     /// Read the workflow runs, and the saved workflows if asked.
     WorkflowsRefresh {

@@ -177,7 +177,7 @@ async fn run_inner(input: TuiInput) -> Result<Exit> {
 ///
 /// Every queued message is applied before the next draw, a frame is
 /// drawn only after something was applied, and the loop sleeps until
-/// the next message or timer ([`state::next_tick_in`]): an idle TUI does
+/// the next message, finished effect or timer ([`state::next_tick_in`]): an idle TUI does
 /// no work between keystrokes beyond the cursor blink.
 async fn event_loop(
     app: &Arc<tokio::sync::Mutex<App>>,
@@ -190,13 +190,18 @@ async fn event_loop(
     let mut pending = vec![Effect::Bootstrap { fatal: true }, Effect::PromptsRefresh];
     let start = Instant::now();
     let now_ms = || start.elapsed().as_millis() as u64;
+    // What an effect brought back is drawn at once: with a dialog open no
+    // cursor blinks, and nothing else would wake the loop.
+    let finished = Arc::new(tokio::sync::Notify::new());
 
     loop {
         for effect in pending.drain(..) {
             let app = Arc::clone(app);
             let api = Arc::clone(&api);
+            let finished = Arc::clone(&finished);
             tokio::spawn(async move {
                 execute_effect(&app, api, effect).await;
+                finished.notify_one();
             });
         }
         let wait_ms = {
@@ -210,14 +215,16 @@ async fn event_loop(
             state::next_tick_in(&app, now_ms())
         };
 
-        let first = match wait_ms {
-            Some(wait_ms) => tokio::select! {
-                msg = messages.recv() => msg,
-                () = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
-                    Some(Msg::Tick(start.elapsed()))
-                }
-            },
-            None => messages.recv().await,
+        let timer = async {
+            match wait_ms {
+                Some(wait_ms) => tokio::time::sleep(Duration::from_millis(wait_ms)).await,
+                None => std::future::pending().await,
+            }
+        };
+        let first = tokio::select! {
+            msg = messages.recv() => msg,
+            () = timer => Some(Msg::Tick(start.elapsed())),
+            () = finished.notified() => Some(Msg::Tick(start.elapsed())),
         };
         let Some(first) = first else {
             app.lock().await.exit(None);
@@ -1151,6 +1158,37 @@ pub async fn execute_effect(
             }
             let mut app = app.lock().await;
             ui::session::shells::apply(&mut app, session_id, shells);
+        }
+        Effect::ApprovalsRefresh => {
+            let project = app.lock().await.state.project.project_id.clone();
+            let read = match project {
+                Some(project) => api.approvals(&project).await,
+                None => Ok(Vec::new()),
+            };
+            let mut app = app.lock().await;
+            match read {
+                Ok(approvals) => {
+                    app.state.sync.approvals = approvals;
+                    app.version += 1;
+                }
+                Err(error) => app.show_toast(state::Toast {
+                    title: None,
+                    variant: state::ToastVariant::Error,
+                    message: format!("Could not read the remembered approvals: {error}"),
+                    duration_ms: 5000,
+                }),
+            }
+        }
+        Effect::ApprovalForget { id } => {
+            if let Err(error) = api.approval_forget(&Location::default(), &id).await {
+                app.lock().await.show_toast(state::Toast {
+                    title: None,
+                    variant: state::ToastVariant::Error,
+                    message: format!("Could not forget the approval: {error}"),
+                    duration_ms: 5000,
+                });
+            }
+            Box::pin(execute_effect(app, api, Effect::ApprovalsRefresh)).await;
         }
         Effect::ShellKill {
             session_id,

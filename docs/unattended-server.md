@@ -1739,7 +1739,15 @@ matching lines (a search) from there.
 - A standing approval (`always`) is for the whole project, not for the
   session that was asked: it applies to every later session in that
   directory that is not under a ceiling. Below `admin` it needs
-  `server.auth.bearer.reply_always`.
+  `server.auth.bearer.reply_always`. It is stored with the project and
+  outlives a restart, until it is removed: `GET /api/permission/saved` lists
+  them and `DELETE /api/permission/saved/{id}` removes one (the web Settings
+  and the terminal's `/approvals` do both). A `deny` rule still wins over a
+  stored approval. Two kinds stay in memory and end with the process: an
+  answer given in a folder outside any repository, and `doom_loop`.
+- "Always" for a path in a temporary directory (`/tmp`, `$TMPDIR`) covers
+  that whole directory. A link in it that leads elsewhere is asked about as
+  the place it leads to.
 
 ## Files for a browser: tickets, raw reads, uploads
 

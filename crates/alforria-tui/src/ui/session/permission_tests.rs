@@ -293,6 +293,13 @@ fn the_always_stage_lists_patterns() {
         "{text}"
     );
     assert!(text.contains("- src/**"), "{text}");
+
+    app.state.project.project_id = Some("prj".into());
+    let text = permission::lines(&app)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<String>();
+    assert!(text.contains("patterns in this project"), "{text}");
 }
 
 #[test]
@@ -638,4 +645,33 @@ fn mouse_cancels_the_always_stage() {
     );
     assert!(effects.is_empty());
     assert_eq!(app.ui.permission.stage, PermissionStage::Permission);
+}
+
+#[test]
+fn remembered_approvals_are_listed_and_forgotten() {
+    let mut app = App::new(
+        crate::config::TuiConfig::default(),
+        crate::state::Args::default(),
+        None,
+    );
+    let effects = crate::command::run(&mut app, "approvals.open");
+    assert!(effects.contains(&crate::state::Effect::ApprovalsRefresh));
+    app.state.sync.approvals = vec![crate::transport::api::Approval {
+        id: "per_9".into(),
+        action: "external_directory".into(),
+        resource: "/tmp/*".into(),
+    }];
+    app.ui.terminal_width = 80;
+    app.ui.terminal_height = 30;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::view(&mut app, frame))
+        .unwrap();
+    let screen = format!("{:?}", terminal.backend().buffer());
+    assert!(screen.contains("external_directory  /tmp/*"), "{screen}");
+    let effects = key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        effects,
+        vec![crate::state::Effect::ApprovalForget { id: "per_9".into() }]
+    );
 }

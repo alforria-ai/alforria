@@ -266,6 +266,16 @@ pub struct Shell {
     pub output: Option<String>,
 }
 
+/// An "always" answer the project remembers (`GET /api/permission/saved`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Approval {
+    pub id: String,
+    /// The permission: `bash`, `external_directory`, …
+    pub action: String,
+    /// What it covers.
+    pub resource: String,
+}
+
 #[async_trait]
 pub trait ServerApi: Send + Sync {
     /// Recent commits from the server's selected repository (alforria extension).
@@ -341,6 +351,14 @@ pub trait ServerApi: Send + Sync {
         _shell: &str,
     ) -> Result<Shell> {
         Err(anyhow!("background shells are not available"))
+    }
+    /// The project's remembered "always" answers. Test doubles keep the
+    /// defaults.
+    async fn approvals(&self, _project_id: &str) -> Result<Vec<Approval>> {
+        Ok(Vec::new())
+    }
+    async fn approval_forget(&self, _loc: &Location, _id: &str) -> Result<()> {
+        Err(anyhow!("remembered approvals are not available"))
     }
     // alforria extension: dynamic workflows. Test doubles keep the defaults.
     async fn workflow_list(&self, _loc: &Location) -> Result<Vec<WorkflowDefinition>> {
@@ -866,6 +884,31 @@ impl ServerApi for HttpServerApi {
             .await
     }
 
+    async fn approvals(&self, project_id: &str) -> Result<Vec<Approval>> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            data: Vec<Approval>,
+        }
+        // A v2 route: it reads `location[directory]`, not `directory`.
+        let mut query = vec![("projectID", percent_encode(project_id))];
+        if let Some(directory) = non_empty(self.config.directory.as_deref()) {
+            query.push(("location%5Bdirectory%5D", percent_encode(directory)));
+        }
+        let path = "/api/permission/saved";
+        let loc = Location::default();
+        let saved: Saved = self.json(Method::GET, path, &loc, &query, None).await?;
+        Ok(saved.data)
+    }
+
+    async fn approval_forget(&self, loc: &Location, id: &str) -> Result<()> {
+        let path = format!("/api/permission/saved/{}", seg(id));
+        let response = self.request(Method::DELETE, &path, loc, &[], None).await?;
+        if !response.is_success() {
+            return Err(anyhow!("DELETE {path} failed: {}", response.status));
+        }
+        Ok(())
+    }
+
     async fn background_shells(&self, loc: &Location, session_id: &str) -> Result<Vec<Shell>> {
         self.get(&format!("/session/{}/shells", seg(session_id)), loc)
             .await
@@ -1235,6 +1278,40 @@ mod tests {
             &[],
         );
         assert_eq!(url, "http://h/mcp/a%2Fb%3Fc/connect");
+    }
+
+    /// The saved approvals are a v2 route: asked with `directory` alone it
+    /// answers for the server's own directory.
+    #[tokio::test]
+    async fn approvals_name_their_project() {
+        use super::ServerApi;
+        use futures::StreamExt;
+        struct Seen(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl super::Backend for Seen {
+            async fn send(
+                &self,
+                request: super::BackendRequest,
+            ) -> anyhow::Result<super::BackendResponse> {
+                self.0.lock().unwrap().push(request.url);
+                let body = r#"{"data":[{"id":"per_1","projectId":"prj","action":"bash","resource":"git *"}]}"#;
+                Ok(super::BackendResponse {
+                    status: 200,
+                    body: futures::stream::iter([Ok(body.into())]).boxed(),
+                })
+            }
+        }
+        let seen = std::sync::Arc::new(Seen(Default::default()));
+        let config = super::HttpClientConfig {
+            base_url: "http://h".to_string(),
+            directory: Some("/repo".to_string()),
+            headers: Vec::new(),
+        };
+        let api = super::HttpServerApi::with_backend(config, seen.clone());
+        assert_eq!(api.approvals("prj").await.unwrap()[0].resource, "git *");
+        let url = seen.0.lock().unwrap()[0].clone();
+        assert!(url.contains("projectID=prj"), "{url}");
+        assert!(url.contains("location%5Bdirectory%5D=%2Frepo"), "{url}");
     }
 
     #[test]

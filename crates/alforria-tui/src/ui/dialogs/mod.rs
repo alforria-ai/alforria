@@ -303,6 +303,17 @@ pub fn options(app: &App, frame: &DialogFrame) -> Vec<primitives::SelectOption> 
         ),
         PendingDialog::WorkspaceSet => system::workspace_set_options(app),
         PendingDialog::Subagent { .. } => sessions::subagent_options(),
+        PendingDialog::Approvals => app
+            .state
+            .sync
+            .approvals
+            .iter()
+            .map(|approval| {
+                primitives::SelectOption::new(format!("{}  {}", approval.action, approval.resource))
+                    .with_value(approval.id.clone())
+                    .with_footer("enter to forget")
+            })
+            .collect(),
         PendingDialog::Shells { session_id } => {
             crate::ui::session::shells::options(app, session_id)
         }
@@ -1622,6 +1633,12 @@ fn submit(app: &mut App, kind: &PendingDialog) -> Vec<Effect> {
             // "Don't close on select, only on escape"
             // (`dialog-mcp.tsx:79-83`).
         }
+        // Stays open: forgetting one only means being asked again.
+        PendingDialog::Approvals => {
+            if let Some(id) = option.value {
+                return vec![Effect::ApprovalForget { id }];
+            }
+        }
         PendingDialog::Shells { session_id } => {
             if let Some(shell_id) = option.value {
                 return crate::ui::session::shells::open_one(app, session_id.clone(), shell_id);
@@ -2555,6 +2572,7 @@ fn select_title(kind: &PendingDialog) -> &'static str {
         PendingDialog::WorkspaceSet => "Warp",
         PendingDialog::Subagent { .. } => "Subagent Actions",
         PendingDialog::Shells { .. } => "Background shells",
+        PendingDialog::Approvals => "Always allowed in this project",
         PendingDialog::Tag => "Autocomplete",
         _ => "Dialog",
     }

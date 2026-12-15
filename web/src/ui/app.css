@@ -3040,6 +3040,9 @@ button.tool-row:hover {
   border-top: 1px solid var(--ink);
   max-width: 860px;
 }
+.spec + h3 {
+  margin-top: 36px;
+}
 .spec .row {
   display: grid;
   grid-template-columns: minmax(160px, 0.8fr) 1.6fr auto;

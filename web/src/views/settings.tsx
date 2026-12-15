@@ -14,7 +14,7 @@ import { CustomProviderDialog } from "./custom-provider"
 import { Agents } from "./agents"
 import { loadModels } from "../sync/sync"
 import { loadCatalog, useCatalog } from "../sync/catalog"
-import { anyDirectory } from "../fleet/fleet"
+import { anyDirectory, GLOBAL_PROJECT, projectName } from "../fleet/fleet"
 import { hm } from "../ui/format"
 import { toast } from "./toast"
 
@@ -75,6 +75,7 @@ export function Settings() {
               </Match>
               <Match when={nav.settingsPage === "permissions"}>
                 <Permissions />
+                <Approvals />
               </Match>
               <Match when={nav.settingsPage === "appearance"}>
                 <Appearance />
@@ -543,6 +544,65 @@ function Permissions() {
           )}
         </For>
       </div>
+    </>
+  )
+}
+
+/** What "Always allow" answers left standing, project by project. */
+function Approvals() {
+  const [list, { mutate }] = createResource(async () => {
+    const read = state.projectOrder
+      .filter((id) => id !== GLOBAL_PROJECT && state.projects[id])
+      .map(async (id) => {
+        const project = state.projects[id]!
+        return { id, name: projectName(project), items: await api.savedApprovals(id, anyDirectory()) }
+      })
+    return (await Promise.all(read)).filter((p) => p.items.length)
+  })
+  const forget = (project: string, id: string) =>
+    api
+      .forgetApproval(id, anyDirectory())
+      .then(() =>
+        mutate((all) =>
+          all
+            ?.map((p) => (p.id === project ? { ...p, items: p.items.filter((item) => item.id !== id) } : p))
+            .filter((p) => p.items.length),
+        ),
+      )
+      .catch((err) => toast(`Could not forget it: ${err instanceof Error ? err.message : err}`, "error"))
+  return (
+    <>
+      <h3>Always allowed</h3>
+      <p class="lead">
+        What you answered Always allow to. It holds in that project until you forget it; a Deny rule still wins.
+      </p>
+      <Show when={!list.error} fallback={<p class="lead">Could not read them.</p>}>
+        <Show when={list()?.length} fallback={<p class="lead">{list.loading ? "Loading…" : "Nothing yet."}</p>}>
+          <div class="spec">
+            <For each={list()}>
+              {(project) => (
+                <For each={project.items}>
+                  {(item) => (
+                    <div class="row approval">
+                      <span class="n">{item.action}</span>
+                      <span class="d mono">
+                        {item.resource} · {project.name}
+                      </span>
+                      <button
+                        class="link-btn"
+                        aria-label={`Forget ${item.action} ${item.resource} in ${project.name}`}
+                        onClick={() => void forget(project.id, item.id)}
+                      >
+                        Forget
+                      </button>
+                    </div>
+                  )}
+                </For>
+              )}
+            </For>
+          </div>
+        </Show>
+      </Show>
     </>
   )
 }

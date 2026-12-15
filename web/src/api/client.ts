@@ -88,6 +88,14 @@ function safeJson(text: string): unknown {
   }
 }
 
+/** `action` is the permission (`bash`, …), `resource` the pattern it covers. */
+export interface SavedApproval {
+  id: string
+  projectID?: string
+  action: string
+  resource: string
+}
+
 export interface AuthMethod {
   type: "oauth" | "api"
   label: string
@@ -272,6 +280,15 @@ export const api = {
   todos: (id: string) => request<Todo[]>("GET", `/session/${id}/todo`),
   /** The session's goal, or `null`. An alforria extension: it takes the session's directory. */
   goal: (id: string, directory: string) => request<Goal | null>("GET", `/session/${id}/goal`, { directory }),
+  /** The "always" answers a project remembers; `directory` only says which server instance answers. */
+  savedApprovals: async (projectID: string, directory?: string) =>
+    (
+      await request<{ data: SavedApproval[] }>("GET", "/api/permission/saved", {
+        query: { projectID, "location[directory]": directory },
+      })
+    ).data,
+  forgetApproval: (id: string, directory?: string) =>
+    request<void>("DELETE", `/api/permission/saved/${id}`, { query: { "location[directory]": directory } }),
   /** Background shells of the session and its subagents. An alforria extension, like the goal. */
   shells: (id: string, directory: string) => request<Shell[]>("GET", `/session/${id}/shells`, { directory }),
   /** One of them with its latest output; reading it does not take it from the agent. */

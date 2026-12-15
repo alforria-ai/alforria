@@ -72,6 +72,9 @@ pub struct SyncState {
     /// Background shells, by the session they were read for (alforria
     /// extension): its own and its subagents'.
     pub shells: BTreeMap<String, Vec<crate::transport::api::Shell>>,
+    /// The project's remembered "always" answers, as last read for their
+    /// dialog.
+    pub approvals: Vec<crate::transport::api::Approval>,
     /// When the open session's shells were last re-read.
     pub shells_polled_ms: u64,
     /// When the open session's active goal was last re-read.

@@ -5,7 +5,7 @@
 import { createMemo, createSignal, For, Index, Match, Show, Switch } from "solid-js"
 import type { PermissionRequest, QuestionRequest } from "../../api/types"
 import { toolTarget } from "../../fleet/derive"
-import { displayTitle, placeOf } from "../../fleet/fleet"
+import { displayTitle, GLOBAL_PROJECT, placeOf } from "../../fleet/fleet"
 import type { Interrupt } from "../../fleet/derive"
 import { state } from "../../store/store"
 import { Diff, parseUnifiedDiff, diffStats } from "../../ui/diff"
@@ -148,6 +148,12 @@ function PermissionBody(props: { interrupt: Extract<Interrupt, { kind: "permissi
   const what = () => `${sessionMeta(p().sessionID).title}: ${slipSummary(props.interrupt)}`
   const send = (v: Verdict, message?: string) => act(props.interrupt, v, { message, what: what() })
   const always = () => alwaysNote(p())
+  // Remembered for the project, unless there is none (a folder outside any
+  // repository) or the ask is about this run only.
+  const lasting = () =>
+    p().permission === "doom_loop" || (state.sessions[p().sessionID]?.projectID ?? GLOBAL_PROJECT) === GLOBAL_PROJECT
+      ? "until the server restarts"
+      : "in this project, until you forget it in Settings"
   return (
     <>
       <div class="slip-body">
@@ -179,7 +185,7 @@ function PermissionBody(props: { interrupt: Extract<Interrupt, { kind: "permissi
         </Switch>
         <Show when={always()}>
           <div class="pattern-note">
-            Always allow remembers <code>{always()}</code> for this session.
+            Always allow remembers <code>{always()}</code> {lasting()}.
           </div>
         </Show>
         <Show when={note() !== null}>
