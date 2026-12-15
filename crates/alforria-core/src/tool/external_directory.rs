@@ -122,8 +122,7 @@ fn dirname(path: &Path) -> &Path {
 
 /// The temporary directories, where every tool and agent keeps its own
 /// subdirectory. Not one that holds the home directory, or everything.
-fn temp_roots() -> Vec<std::path::PathBuf> {
-    let home = dirs::home_dir();
+fn temp_roots(home: Option<&Path>) -> Vec<std::path::PathBuf> {
     let mut roots = vec![crate::git::lexical_normalize(&std::env::temp_dir())];
     if cfg!(unix) {
         roots.push("/tmp".into());
@@ -131,7 +130,7 @@ fn temp_roots() -> Vec<std::path::PathBuf> {
     roots.retain(|root| {
         root.is_absolute()
             && root.parent().is_some()
-            && !home.as_deref().is_some_and(|home| fs_contains(root, home))
+            && !home.is_some_and(|home| fs_contains(root, home))
     });
     roots
 }
@@ -140,12 +139,16 @@ fn temp_roots() -> Vec<std::path::PathBuf> {
 /// for a link that leads out of a temporary directory. An "always" covers the
 /// whole of one ([`always_glob`]), and must not reach through such a link.
 pub(crate) fn outside_target(path: &Path) -> std::path::PathBuf {
+    outside_target_in(&temp_roots(dirs::home_dir().as_deref()), path)
+}
+
+fn outside_target_in(roots: &[std::path::PathBuf], path: &Path) -> std::path::PathBuf {
     let path = crate::git::lexical_normalize(path);
-    let Some(root) = temp_roots().into_iter().find(|r| fs_contains(r, &path)) else {
+    let Some(root) = roots.iter().find(|root| fs_contains(root, &path)) else {
         return path;
     };
     let real = real_path(&path);
-    if fs_contains(&real_path(&root), &real) {
+    if fs_contains(&real_path(root), &real) {
         path
     } else {
         real
@@ -161,8 +164,12 @@ fn glob_of(dir: &Path) -> String {
 /// subdirectories are made up as work goes, so one by one they would be asked
 /// about without end.
 pub(crate) fn always_glob(dir: &Path) -> String {
-    let root = temp_roots().into_iter().find(|root| fs_contains(root, dir));
-    glob_of(root.as_deref().unwrap_or(dir))
+    always_glob_in(&temp_roots(dirs::home_dir().as_deref()), dir)
+}
+
+fn always_glob_in(roots: &[std::path::PathBuf], dir: &Path) -> String {
+    let root = roots.iter().find(|root| fs_contains(root, dir));
+    glob_of(root.map_or(dir, |root| root.as_path()))
 }
 
 /// `assertExternalDirectory` (external-directory.ts:15-45).
@@ -291,18 +298,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn always_covers_the_temporary_directory_and_no_link_out_of_it() {
-        assert_eq!(always_glob(Path::new("/tmp/a/b")), "/tmp/*");
-        assert_eq!(always_glob(Path::new("/opt/cuda")), "/opt/cuda/*");
-        assert_eq!(always_glob(Path::new("/tmpfoo/a")), "/tmpfoo/a/*");
+        let roots = temp_roots(Some(Path::new("/home/u")));
+        assert_eq!(always_glob_in(&roots, Path::new("/tmp/a/b")), "/tmp/*");
+        assert_eq!(
+            always_glob_in(&roots, Path::new("/opt/cuda")),
+            "/opt/cuda/*"
+        );
+        assert_eq!(
+            always_glob_in(&roots, Path::new("/tmpfoo/a")),
+            "/tmpfoo/a/*"
+        );
         let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let link = tmp.path().join("etc");
         std::os::unix::fs::symlink("/etc", &link).unwrap();
         assert_eq!(
-            outside_target(&link.join("hosts")),
+            outside_target_in(&roots, &link.join("hosts")),
             real_path(Path::new("/etc/hosts"))
         );
         let inside = tmp.path().join("new/file");
-        assert_eq!(outside_target(&inside), inside);
+        assert_eq!(outside_target_in(&roots, &inside), inside);
+
+        // A home kept in /tmp is not opened up with it.
+        let roots = temp_roots(Some(Path::new("/tmp/home")));
+        assert_eq!(always_glob_in(&roots, Path::new("/tmp/a")), "/tmp/a/*");
     }
 
     #[test]
@@ -373,7 +391,10 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].permission, "external_directory");
         assert_eq!(requests[0].patterns, vec!["/tmp/outside/*".to_string()]);
-        assert_eq!(requests[0].always, vec!["/tmp/*".to_string()]);
+        assert_eq!(
+            requests[0].always,
+            vec![always_glob(Path::new("/tmp/outside"))]
+        );
         assert_eq!(
             requests[0].metadata,
             serde_json::json!({

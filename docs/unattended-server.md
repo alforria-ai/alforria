@@ -1742,7 +1742,8 @@ matching lines (a search) from there.
   `server.auth.bearer.reply_always`. It is stored with the project and
   outlives a restart, until it is removed: `GET /api/permission/saved` lists
   them and `DELETE /api/permission/saved/{id}` removes one (the web Settings
-  and the terminal's `/approvals` do both). A `deny` rule still wins over a
+  and the terminal's `/approvals` do both). Every clone and worktree of a repository
+  is the same project and shares them. A `deny` rule still wins over a
   stored approval. Two kinds stay in memory and end with the process: an
   answer given in a folder outside any repository, and `doom_loop`.
 - "Always" for a path in a temporary directory (`/tmp`, `$TMPDIR`) covers
