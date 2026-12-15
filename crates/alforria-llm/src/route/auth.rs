@@ -225,6 +225,7 @@ mod tests {
                 route: std::sync::Arc::new(crate::route::client::RouteHandle::empty()),
                 defaults: None,
                 compatibility: None,
+                family: None,
             },
             system: Vec::new(),
             messages: Vec::new(),

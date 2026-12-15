@@ -1034,11 +1034,22 @@ impl RouteLlmSender {
 
 impl LlmRequestSender for RouteLlmSender {
     fn model_ref(&self, model: &LlmModel) -> ModelRef {
-        ModelRef::new(
+        let mut model_ref = ModelRef::new(
             model.api_id.clone(),
             model.provider_id.clone(),
             Arc::new(RouteLlmSender::handle(model)),
-        )
+        );
+        // What the id hides (a provider-published alias such as
+        // `coding-model`, or what the config declares the model to be) —
+        // protocols that behave differently per model family read it.
+        model_ref.family = model
+            .family
+            .clone()
+            .or_else(|| alforria_core::session::system::family_hint(&model.provider_id, &model.id))
+            .or_else(|| {
+                alforria_core::session::system::family_hint(&model.provider_id, &model.api_id)
+            });
+        model_ref
     }
 
     fn send(

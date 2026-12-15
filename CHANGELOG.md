@@ -17,6 +17,15 @@ pre-1.0, so minor releases may include breaking changes.
   the session as having seen outside content. Custom and MCP tools stay
   outside content by default.
 
+### Fixed
+
+- The DeepSeek image-placeholder neutralization now also fires for provider
+  aliases that route onto a DeepSeek backend: sessions on
+  `libertai/coding-model` faulted with `FaultAPIError` whenever their history
+  carried the reserved `<｜deepseek_image｜>` token, because the guard only
+  looked at the wire model id. The alias family a provider publishes (or the
+  config declares) now travels on the request model and decides.
+
 ## [0.4.8] - 2026-12-03
 
 ### Added

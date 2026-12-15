@@ -488,6 +488,12 @@ pub struct ModelRef {
     pub defaults: Option<ModelDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<ModelCompatibility>,
+    /// What the model really is when the id does not say it (an alias such as
+    /// `coding-model`): a family name or the id of the underlying model,
+    /// resolved by the caller that knows the alias table. In-process only,
+    /// like `route` — the wire shape stays TS `LLMRequest.model`.
+    #[serde(skip)]
+    pub family: Option<String>,
 }
 
 /// `#[serde(skip)]` uses this when deserializing: requests built in memory
@@ -503,6 +509,7 @@ impl PartialEq for ModelRef {
             && self.provider == other.provider
             && self.defaults == other.defaults
             && self.compatibility == other.compatibility
+            && self.family == other.family
     }
 }
 
@@ -511,6 +518,7 @@ impl std::fmt::Debug for ModelRef {
         f.debug_struct("ModelRef")
             .field("id", &self.id)
             .field("provider", &self.provider)
+            .field("family", &self.family)
             .field("defaults", &self.defaults)
             .field("compatibility", &self.compatibility)
             .finish_non_exhaustive()
@@ -529,6 +537,7 @@ impl ModelRef {
             route,
             defaults: None,
             compatibility: None,
+            family: None,
         }
     }
 
@@ -539,6 +548,7 @@ impl ModelRef {
             route: model.route.clone(),
             defaults: model.defaults.clone(),
             compatibility: model.compatibility.clone(),
+            family: None,
         }
     }
 }

@@ -35,7 +35,9 @@ use crate::route::protocol::Protocol;
 use crate::schema::errors::{LlmError, LlmErrorReason};
 use crate::schema::events::{LlmEvent, Usage};
 use crate::schema::ids::{FinishReason, MessageRole, ProviderMetadata};
-use crate::schema::messages::{ContentPart, LlmRequest, Message, ToolChoice, ToolResultValue};
+use crate::schema::messages::{
+    ContentPart, LlmRequest, Message, ModelRef, ToolChoice, ToolResultValue,
+};
 use crate::schema::options::ModelToolSchemaCompatibility;
 
 use serde::{Deserialize, Serialize};
@@ -572,12 +574,20 @@ fn lower_messages(request: &LlmRequest) -> Result<Vec<OpenAiChatMessage>, LlmErr
     // and can never continue). For DeepSeek models, swap the fullwidth
     // token for its ASCII-pipe lookalike, which the vocab does not
     // reserve.
-    if request.model.id.contains("deepseek") {
+    if is_deepseek_model(&request.model) {
         for message in &mut messages {
             neutralize_deepseek_image_placeholder(message);
         }
     }
     Ok(messages)
+}
+
+/// Whether the model is a DeepSeek one: the id says it, or the caller
+/// resolved what the id hides (an alias such as `coding-model` routing onto
+/// a DeepSeek backend) into [`ModelRef::family`].
+fn is_deepseek_model(model: &ModelRef) -> bool {
+    let says_deepseek = |text: &str| text.to_lowercase().contains("deepseek");
+    says_deepseek(&model.id) || model.family.as_deref().is_some_and(says_deepseek)
 }
 
 /// `<｜deepseek_image｜>` — DeepSeek V4.1's reserved image placeholder
@@ -1225,6 +1235,41 @@ mod tests {
         let body = OpenAiChat.lower_body(&plain).unwrap();
         let wire = serde_json::to_string(&body).unwrap();
         assert!(wire.contains(placeholder));
+    }
+
+    #[test]
+    fn deepseek_image_placeholder_is_neutralized_behind_a_deepseek_alias() {
+        // `coding-model` is the LibertAI aggregate's default alias; the id
+        // says nothing about the DeepSeek backend it routes onto, so the
+        // family the caller resolved decides.
+        let placeholder = "<｜deepseek_image｜>";
+        let mut aliased = request();
+        aliased.model = crate::schema::messages::ModelRef::new(
+            "coding-model",
+            "libertai",
+            #[allow(clippy::arc_with_non_send_sync)]
+            Arc::new(RouteHandle::empty()),
+        );
+        aliased.model.family = Some("deepseek-v4.1-flash-1017".to_string());
+        aliased.messages = vec![Message::user(format!(
+            "This file defines the token: IMAGE_PLACEHOLDER = \"{placeholder}\""
+        ))];
+        let body = OpenAiChat.lower_body(&aliased).unwrap();
+        let wire = serde_json::to_string(&body).unwrap();
+        assert!(
+            !wire.contains(placeholder),
+            "an alias routing onto DeepSeek must neutralize the token too"
+        );
+        assert!(wire.contains("<|deepseek_image|>"));
+
+        // The same alias with no family (or a non-DeepSeek one) is untouched.
+        for family in [None, Some("glm-5.3".to_string())] {
+            let mut other = aliased.clone();
+            other.model.family = family;
+            let body = OpenAiChat.lower_body(&other).unwrap();
+            let wire = serde_json::to_string(&body).unwrap();
+            assert!(wire.contains(placeholder));
+        }
     }
 
     #[test]
