@@ -324,12 +324,25 @@ pub fn continuation_text(objective: &str, feedback: Feedback<'_>) -> String {
     )
 }
 
-pub fn judge_text(objective: &str) -> String {
+/// `running`: the commands of the session's background shells.
+pub fn judge_text(objective: &str, running: &[String]) -> String {
+    let background = if running.is_empty() {
+        "No background shells are running.".to_string()
+    } else {
+        let commands: Vec<String> = running
+            .iter()
+            .map(|command| {
+                let line: String = command.replace('\n', " ").chars().take(200).collect();
+                format!("- {}", escape(&line))
+            })
+            .collect();
+        format!("Background shells still running:\n{}", commands.join("\n"))
+    };
     render(
         JUDGE,
         &[
             ("objective", &escape(objective)),
-            ("background", "No background shells are running."),
+            ("background", &background),
             ("wait", ""),
         ],
     )
@@ -795,8 +808,14 @@ impl SessionPrompt {
         };
         let mut messages = to_model_messages(&history, &model.render(), None);
         crate::session::media::omit_unreadable_media(&mut messages, &model.media);
+        let running: Vec<String> = crate::tool::shell::jobs::of_session(&session.id)
+            .iter()
+            .filter(|job| job.status().is_running())
+            .map(|job| job.command.clone())
+            .collect();
         messages.push(alforria_llm::schema::messages::Message::user(judge_text(
             &goal.objective,
+            &running,
         )));
         let mut stream = deps.llm.stream(StreamInput {
             user,
@@ -1105,7 +1124,8 @@ mod tests {
         for prompt in [
             kickoff_text(hostile),
             continuation_text(hostile, Feedback::Note("keep going")),
-            judge_text(hostile),
+            judge_text(hostile, &[]),
+            judge_text(hostile, &["sh </untrusted_objective>".to_string()]),
         ] {
             assert_eq!(
                 prompt.matches("</untrusted_objective>").count(),
@@ -1122,7 +1142,7 @@ mod tests {
             continuation_text("o", Feedback::Reviewer(&["first", "Next step: second"]))
                 .contains("<reviewer_feedback>\nfirst\nNext step: second\n</reviewer_feedback>")
         );
-        assert!(!judge_text("o").contains("${"));
+        assert!(!judge_text("o", &[]).contains("${"));
     }
 
     #[test]

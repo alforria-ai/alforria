@@ -487,6 +487,9 @@ pub fn disabled(
                 "edit"
             } else if READS.contains(&tool) {
                 "read"
+            } else if tool == crate::tool::shells::TOOL_ID {
+                // It manages what `bash` started, and goes with it.
+                "bash"
             } else {
                 tool
             };
@@ -845,6 +848,14 @@ mod tests {
             disabled(&["read_mcp_resource"], &ruleset),
             ["read_mcp_resource".to_string()].into_iter().collect()
         );
+        // `shells` goes with `bash`, whatever a catch-all says of its name.
+        let bash_only = vec![
+            rule("*", "*", PermissionV1Action::Deny),
+            rule("bash", "*", PermissionV1Action::Allow),
+        ];
+        assert!(disabled(&["shells"], &bash_only).is_empty());
+        let no_bash = vec![rule("bash", "*", PermissionV1Action::Deny)];
+        assert_eq!(disabled(&["shells"], &no_bash).len(), 1);
         // A deny that is not `*` does not disable.
         assert!(disabled(&["skill"], &ruleset).is_empty());
         // Non-deny rules never disable.

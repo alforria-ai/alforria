@@ -1344,6 +1344,7 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
             agents.clone(),
             ops.clone(),
         ),
+        alforria_core::tool::shells::shells_tool(truncate.clone(), agents.clone(), ops.clone()),
         alforria_core::tool::webfetch::webfetch_tool(
             truncate.clone(),
             agents.clone(),

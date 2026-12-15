@@ -393,6 +393,7 @@ async fn experimental_tool_lists_production_registry() {
             "write",
             "task",
             "subagents",
+            "shells",
             "webfetch",
             "todowrite",
             "skill",

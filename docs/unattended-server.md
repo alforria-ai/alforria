@@ -130,7 +130,10 @@ On `SIGTERM` or `SIGINT` (ctrl-c elsewhere), `alforria serve` and
    before the deadline;
 3. kill the terminals and every process group a tool still has running (the
    bash tool, the session `shell` command and terminals each run their child
-   in its own process group, so nothing is orphaned);
+   in its own process group, so nothing is orphaned). This includes the
+   background shells an agent started with the bash tool's `background`
+   option, which otherwise outlive the turn and end when they are killed or
+   their session is deleted;
 4. close the remaining connections. Event streams never end on their own and
    are not waited for;
 5. checkpoint the SQLite write-ahead log into the database file

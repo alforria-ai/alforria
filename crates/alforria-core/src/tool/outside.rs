@@ -158,6 +158,8 @@ pub const BUILTIN: &[(&str, Outside)] = &[
     ("apply_patch", Outside::Never),
     ("task", Outside::Child),
     ("subagents", Outside::Child),
+    // A subagent's background shells are its parent's to read too.
+    ("shells", Outside::Child),
     ("workflow", Outside::Child),
     ("webfetch", Outside::Always),
     ("websearch", Outside::Always),
@@ -412,7 +414,7 @@ mod tests {
                 ));
             }
         }
-        for tool in ["task", "subagents", "workflow"] {
+        for tool in ["task", "subagents", "shells", "workflow"] {
             assert!(!carries_outside_content(
                 &result(tool, &none, &none),
                 &facts(dir, &[])

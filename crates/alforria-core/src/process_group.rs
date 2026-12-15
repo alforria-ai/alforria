@@ -6,12 +6,13 @@
 //! settle in time must not either: every live group is recorded here so
 //! shutdown can signal whatever is left.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-static GROUPS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+/// Each live group and how many registrations hold it.
+static GROUPS: Mutex<BTreeMap<u32, usize>> = Mutex::new(BTreeMap::new());
 
-fn groups() -> MutexGuard<'static, BTreeSet<u32>> {
+fn groups() -> MutexGuard<'static, BTreeMap<u32, usize>> {
     GROUPS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -23,7 +24,13 @@ pub struct Registration(u32);
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        groups().remove(&self.0);
+        let mut groups = groups();
+        if let Some(held) = groups.get_mut(&self.0) {
+            *held -= 1;
+            if *held == 0 {
+                groups.remove(&self.0);
+            }
+        }
     }
 }
 
@@ -31,14 +38,14 @@ impl Drop for Registration {
 /// (the spawn raced the exit) is not recorded.
 pub fn register(pgid: u32) -> Registration {
     if pgid != 0 {
-        groups().insert(pgid);
+        *groups().entry(pgid).or_default() += 1;
     }
     Registration(pgid)
 }
 
 /// The process groups currently recorded.
 pub fn live() -> Vec<u32> {
-    groups().iter().copied().collect()
+    groups().keys().copied().collect()
 }
 
 /// Force-kill every recorded group. Returns how many were signalled.
@@ -50,8 +57,24 @@ pub fn kill_all() -> usize {
     live.len()
 }
 
+/// Whether the group still has a process in it, its leader or not.
 #[cfg(unix)]
-fn kill_group(pgid: u32) {
+pub fn is_alive(pgid: u32) -> bool {
+    let pgid = pgid as libc::pid_t;
+    // Any answer but "no such group" means there is one.
+    pgid > 1
+        && (unsafe { libc::kill(-pgid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+}
+
+/// Groups are not tracked here: a command ends with its shell.
+#[cfg(not(unix))]
+pub fn is_alive(_pgid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_group(pgid: u32) {
     let pgid = pgid as libc::pid_t;
     if pgid > 1 {
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
@@ -59,7 +82,7 @@ fn kill_group(pgid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     // shell_env: not routed. A fixed Windows system tool that kills a process
     // tree by pid; nothing the agent or a config names.
     let _ = std::process::Command::new("taskkill")
@@ -80,6 +103,16 @@ mod tests {
         assert!(live().contains(&4_000_001));
         drop(registration);
         assert!(!live().contains(&4_000_001));
+    }
+
+    #[test]
+    fn a_group_registered_twice_stays_until_both_are_dropped() {
+        let first = register(4_000_002);
+        let second = register(4_000_002);
+        drop(first);
+        assert!(live().contains(&4_000_002));
+        drop(second);
+        assert!(!live().contains(&4_000_002));
     }
 
     #[test]

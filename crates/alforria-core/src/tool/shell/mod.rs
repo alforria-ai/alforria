@@ -11,6 +11,7 @@
 pub mod arity;
 mod grep;
 pub mod id;
+pub mod jobs;
 pub mod parse;
 pub mod prompt;
 
@@ -18,7 +19,6 @@ pub use id::TOOL_ID;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -930,6 +930,8 @@ pub type KillFn = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
 /// chunks, the exit code future (`None` when killed by a signal), and a
 /// kill handle that escalates to a force kill after the given delay.
 pub struct SpawnedProcess {
+    /// The process group the command runs in, led by the shell; 0 for none.
+    pub pid: u32,
     pub chunks: tokio::sync::mpsc::Receiver<String>,
     pub exit: BoxFuture<'static, Option<i64>>,
     pub kill: KillFn,
@@ -937,6 +939,79 @@ pub struct SpawnedProcess {
 
 pub trait ShellSpawner: Send + Sync {
     fn spawn(&self, request: ShellSpawn) -> BoxFuture<'static, Result<SpawnedProcess, ToolError>>;
+}
+
+/// How long output may stay quiet, once the shell has exited, before the
+/// pipe is taken to be held by a background process rather than still
+/// delivering the command's own last output.
+const EXIT_DRAIN_IDLE: Duration = Duration::from_millis(500);
+/// The most a background process that keeps printing can hold the call.
+const EXIT_DRAIN_MAX: Duration = Duration::from_secs(3);
+
+/// What [`ExitDrain::next`] found.
+pub(crate) enum Drained {
+    Chunk(String),
+    /// Every writer is gone: the output is complete.
+    Closed,
+    /// A process the command left running still has the pipe open.
+    HeldOpen,
+}
+
+/// Collects what is left of a command's output after its shell exited.
+///
+/// The end of the pipe cannot be waited for: `server &` inherits it, and it
+/// then closes only when the server stops.
+pub(crate) struct ExitDrain {
+    deadline: tokio::time::Instant,
+}
+
+impl ExitDrain {
+    pub(crate) fn start() -> Self {
+        ExitDrain {
+            deadline: tokio::time::Instant::now() + EXIT_DRAIN_MAX,
+        }
+    }
+
+    pub(crate) async fn next(&self, chunks: &mut tokio::sync::mpsc::Receiver<String>) -> Drained {
+        let now = tokio::time::Instant::now();
+        if now >= self.deadline {
+            return Drained::HeldOpen;
+        }
+        let until = self.deadline.min(now + EXIT_DRAIN_IDLE);
+        match tokio::time::timeout_at(until, chunks.recv()).await {
+            Ok(Some(chunk)) => Drained::Chunk(chunk),
+            Ok(None) => Drained::Closed,
+            Err(_) => Drained::HeldOpen,
+        }
+    }
+}
+
+/// Forward a child's output until its pipe closes. Once nobody receives it
+/// any more the output is still read, and dropped: closing the pipe would
+/// kill a server the command left in the background at its next print.
+pub(crate) fn spawn_reader<R>(stream: Option<R>, chunk_tx: tokio::sync::mpsc::Sender<String>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let Some(mut stream) = stream else { return };
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut chunk_tx = Some(chunk_tx);
+        let mut buf = [0u8; 8192];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Some(tx) = &chunk_tx {
+                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        if tx.send(text).await.is_err() {
+                            chunk_tx = None;
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Production spawner: `shell -c command`, stdin ignored, detached process
@@ -970,65 +1045,37 @@ impl ShellSpawner for TokioSpawner {
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
             let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<String>(64);
-            fn spawn_reader<R>(stream: R, chunk_tx: tokio::sync::mpsc::Sender<String>)
-            where
-                R: tokio::io::AsyncRead + Unpin + Send + 'static,
-            {
-                tokio::spawn(async move {
-                    use tokio::io::AsyncReadExt;
-                    let mut stream = stream;
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match stream.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                                if chunk_tx.send(text).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-            if let Some(stream) = stdout {
-                spawn_reader(stream, chunk_tx.clone());
-            }
-            if let Some(stream) = stderr {
-                spawn_reader(stream, chunk_tx.clone());
-            }
+            spawn_reader(stdout, chunk_tx.clone());
+            spawn_reader(stderr, chunk_tx.clone());
             drop(chunk_tx);
 
-            let exited = Arc::new(AtomicBool::new(false));
             let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<Option<i64>>();
-            let exited_flag = Arc::clone(&exited);
             tokio::spawn(async move {
                 let code = match child.wait().await {
                     Ok(status) => status.code().map(|code| code as i64),
                     Err(_) => None,
                 };
-                exited_flag.store(true, AtomicOrdering::SeqCst);
                 drop(group);
                 let _ = exit_tx.send(code);
             });
 
             let kill: KillFn = {
                 Arc::new(move |force_after: Duration| {
-                    #[cfg(unix)]
-                    let exited = Arc::clone(&exited);
                     Box::pin(async move {
                         #[cfg(unix)]
                         {
                             let pgid = pid as libc::pid_t;
                             unsafe { libc::kill(-pgid, libc::SIGTERM) };
                             let deadline = tokio::time::Instant::now() + force_after;
+                            // The group, not just the shell: what it
+                            // started can outlast it.
                             while tokio::time::Instant::now() < deadline {
-                                if exited.load(AtomicOrdering::SeqCst) {
+                                if !crate::process_group::is_alive(pid) {
                                     return;
                                 }
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                             }
-                            if !exited.load(AtomicOrdering::SeqCst) {
+                            if crate::process_group::is_alive(pid) {
                                 unsafe { libc::kill(-pgid, libc::SIGKILL) };
                             }
                         }
@@ -1051,6 +1098,7 @@ impl ShellSpawner for TokioSpawner {
             };
 
             Ok(SpawnedProcess {
+                pid,
                 chunks: chunk_rx,
                 exit: Box::pin(async move { exit_rx.await.unwrap_or(None) }),
                 kill,
@@ -1069,6 +1117,9 @@ pub struct Parameters {
     pub command: String,
     pub timeout: Option<i64>,
     pub workdir: Option<String>,
+    /// Run as a background shell ([`jobs`], alforria extension).
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug)]
@@ -1078,6 +1129,9 @@ struct RunInput {
     cwd: PathBuf,
     timeout: u64,
 }
+
+/// Told to the model when the command ended but something it started did not.
+const LEFT_RUNNING: &str = "The command finished, but a background process it started is still running. Its further output is not captured, and the shells tool does not know it. Start such a process with `background: true` instead of `&` to be able to read its output and kill it.";
 
 fn metadata_output(output: &str) -> MetadataInput {
     MetadataInput {
@@ -1107,6 +1161,7 @@ async fn run(
     let mut cut = false;
     let mut expired = false;
     let mut aborted = false;
+    let mut left_running = false;
 
     ctx.metadata.metadata(metadata_output("")).await?;
 
@@ -1122,6 +1177,7 @@ async fn run(
         })
         .await?;
     let SpawnedProcess {
+        pid: _,
         mut chunks,
         mut exit,
         kill,
@@ -1182,12 +1238,30 @@ async fn run(
                 }
             }
             code = &mut exit => {
-                // Drain until the channel closes — the exit status can win
-                // the race while the reader tasks still hold a final read,
-                // so a one-shot try_recv drain would drop trailing chunks
-                // (TS's forked stream consumer runs until the merged
-                // stream ends).
-                while let Some(chunk) = chunks.recv().await {
+                // Keep draining — the exit status can win the race while
+                // the reader tasks still hold a final read, so a one-shot
+                // try_recv drain would drop trailing chunks. Bounded, and
+                // still abortable: a background process may hold the pipe
+                // open for as long as it lives.
+                let drain = ExitDrain::start();
+                loop {
+                            let drained = tokio::select! {
+                                biased;
+                                _ = ctx.abort.cancelled() => {
+                                    aborted = true;
+                                    kill(FORCE_KILL_AFTER).await;
+                                    break;
+                                }
+                                drained = drain.next(&mut chunks) => drained,
+                            };
+                            let chunk = match drained {
+                                Drained::Chunk(chunk) => chunk,
+                                Drained::Closed => break,
+                                Drained::HeldOpen => {
+                                    left_running = true;
+                                    break;
+                                }
+                            };
                             used += chunk.len();
                             list.push_back(chunk.clone());
                             while used > keep && list.len() > 1 {
@@ -1262,6 +1336,9 @@ async fn run(
     if aborted {
         meta.push("User aborted the command".to_string());
     }
+    if left_running {
+        meta.push(LEFT_RUNNING.to_string());
+    }
     let raw: String = list.iter().map(|item| item.as_str()).collect();
     let (mut output, end_cut) = tail(&raw, max_lines, max_bytes);
     if end_cut {
@@ -1314,6 +1391,71 @@ async fn run(
     Ok(ExecuteResult {
         title: input.command.clone(),
         metadata,
+        output,
+        attachments: None,
+    })
+}
+
+/// How long a background call waits for the command's first output, or for
+/// it to fail, before it returns.
+const BACKGROUND_STARTUP: Duration = Duration::from_secs(2);
+
+/// Start `command` as a background shell and report how it started.
+async fn run_background(
+    truncate: &Arc<dyn Truncate>,
+    spawner: &Arc<dyn ShellSpawner>,
+    shell: String,
+    command: String,
+    cwd: PathBuf,
+    ctx: &ToolCtxRef<'_>,
+) -> Result<ExecuteResult, ToolError> {
+    let job = jobs::start(
+        spawner,
+        ctx.session_id,
+        ShellSpawn {
+            shell,
+            command: command.clone(),
+            cwd,
+            outside_run: ctx.instance.write_guard.is_some(),
+        },
+    )
+    .await?;
+    tokio::select! {
+        _ = job.done() => {}
+        _ = tokio::time::sleep(BACKGROUND_STARTUP) => {}
+        _ = ctx.abort.cancelled() => {
+            job.kill().await;
+            return Err(ToolError::Aborted);
+        }
+    }
+    let status = job.status();
+    let printed = job.read().text;
+    let (max_lines, max_bytes) = truncate.limits().await;
+    let (mut output, cut) = tail(&printed, max_lines, max_bytes);
+    if cut {
+        output = format!("...output truncated...\n\n{output}");
+    }
+    let preview = preview(&output);
+    if output.is_empty() {
+        output = "(no output yet)".to_string();
+    }
+    let (id, label) = (&job.id, status.label());
+    output += &if status.is_running() {
+        format!("\n\n<shell_metadata>\nRunning in the background as {id}. Use the shells tool with this id to read its output, wait for it or kill it.\n</shell_metadata>")
+    } else {
+        format!("\n\n<shell_metadata>\nThe background command has already ended: {label}.\n</shell_metadata>")
+    };
+    Ok(ExecuteResult {
+        title: command,
+        metadata: json!({
+            "output": preview,
+            "exit": match status {
+                jobs::Status::Exited(code) => code,
+                _ => None,
+            },
+            "truncated": cut,
+            "shellId": id,
+        }),
         output,
         attachments: None,
     })
@@ -1430,6 +1572,17 @@ impl ShellTool {
                     }
                     ask(&ctx, &scan, &params.command).await?;
 
+                    if params.background {
+                        return run_background(
+                            &truncate,
+                            &spawner,
+                            shell,
+                            params.command,
+                            cwd,
+                            &ctx,
+                        )
+                        .await;
+                    }
                     run(
                         &truncate,
                         &spawner,
@@ -2144,6 +2297,7 @@ mod tests {
                     }) as BoxFuture<'static, ()>
                 });
                 Ok(SpawnedProcess {
+                    pid: 0,
                     chunks: chunk_rx,
                     exit: exit_fut,
                     kill,
@@ -2615,6 +2769,144 @@ mod tests {
             .output
             .contains("shell tool terminated command after exceeding timeout 200 ms."));
         assert_eq!(result.metadata["exit"], serde_json::Value::Null);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Run `command` for real, with `abort`, failing the test if the call
+    /// does not return.
+    #[cfg(unix)]
+    async fn execute_bounded(
+        dir: &Path,
+        command: &str,
+        abort: tokio_util::sync::CancellationToken,
+    ) -> ExecuteResult {
+        let tool = shell_tool(Arc::new(TokioSpawner), TRUNC_MAX_BYTES, dir);
+        let ask = RecordingAsk::new();
+        let instance = InstanceContext {
+            directory: dir.to_path_buf(),
+            worktree: Path::new("/").to_path_buf(),
+            write_guard: None,
+        };
+        let extra = Extra::default();
+        let def = tool.def(Arc::new(FixedAgents)).await;
+        let mut ctx = ctx(&ask, &instance, &extra);
+        ctx.abort = abort;
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            (def.execute)(json!({ "command": command }), ctx),
+        )
+        .await
+        .expect("the call returns while the background process lives")
+        .expect("execute succeeds")
+    }
+
+    #[cfg(unix)]
+    fn background_pid(dir: &Path) -> libc::pid_t {
+        std::fs::read_to_string(dir.join("pid"))
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_does_not_hold_the_call() {
+        let dir = temp("run-background");
+        // Prints well after the call returned, then proves it survived that.
+        let result = execute_bounded(
+            &dir,
+            "(sleep 2; echo late; echo later; touch survived; exec sleep 60) & echo $! > pid; echo started",
+            Default::default(),
+        )
+        .await;
+        let pid = background_pid(&dir);
+        assert!(result.output.starts_with("started\n"), "{}", result.output);
+        assert!(result.output.contains(LEFT_RUNNING), "{}", result.output);
+        assert_eq!(result.metadata["exit"], json!(0));
+
+        let mut survived = false;
+        for _ in 0..100 {
+            survived = dir.join("survived").exists();
+            if survived {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(survived, "printing after the call killed the process");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chatty_background_process_does_not_hold_the_call() {
+        let dir = temp("run-background-chatty");
+        let result = execute_bounded(
+            &dir,
+            "(while :; do echo tick; sleep 0.05; done) & echo $! > pid",
+            Default::default(),
+        )
+        .await;
+        unsafe { libc::kill(background_pid(&dir), libc::SIGKILL) };
+        assert!(result.output.contains("tick"), "{}", result.output);
+        assert!(result.output.contains(LEFT_RUNNING), "{}", result.output);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_redirected_background_process_returns_at_once() {
+        let dir = temp("run-background-redirected");
+        let result = execute_bounded(
+            &dir,
+            "sleep 60 > log 2>&1 & echo $! > pid; echo started",
+            Default::default(),
+        )
+        .await;
+        unsafe { libc::kill(background_pid(&dir), libc::SIGKILL) };
+        assert_eq!(result.output, "started\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_abort_while_draining_stops_the_background_process() {
+        let dir = temp("run-background-abort");
+        let abort = tokio_util::sync::CancellationToken::new();
+        let trigger = abort.clone();
+        let ready = dir.join("pid");
+        tokio::spawn(async move {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            trigger.cancel();
+        });
+        let result = execute_bounded(
+            &dir,
+            "(while :; do echo tick; sleep 0.05; done) & echo $! > pid",
+            abort,
+        )
+        .await;
+        assert!(
+            result.output.contains("User aborted the command"),
+            "{}",
+            result.output
+        );
+        let pid = background_pid(&dir);
+        let mut gone = false;
+        for _ in 0..50 {
+            gone = unsafe { libc::kill(pid, 0) } != 0;
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !gone {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "the abort left the background process running");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -50,6 +50,10 @@ pub fn parameter_schema() -> serde_json::Value {
             "workdir": {
                 "type": "string",
                 "description": "The working directory to run the command in. Defaults to the current directory. Use this instead of 'cd' commands."
+            },
+            "background": {
+                "type": "boolean",
+                "description": "Run the command in the background and return while it runs. For servers, watchers and other commands that do not exit by themselves. The timeout does not apply."
             }
         },
         "required": ["command"],

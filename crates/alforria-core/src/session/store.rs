@@ -1454,6 +1454,7 @@ impl SessionStore {
         session: alforria_schema::session_v1::V1SessionInfo,
     ) -> Result<(), SessionError> {
         cancel_session_background_jobs(self.background.as_ref(), session_id)?;
+        crate::tool::shell::jobs::remove_session(session_id);
         let children = self.children(session_id)?;
         for child in children {
             self.remove(&child.id)?;

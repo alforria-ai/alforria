@@ -26,6 +26,7 @@ pub mod registry;
 pub mod ripgrep;
 pub mod schedule;
 pub mod shell;
+pub mod shells;
 pub mod skill;
 pub mod subagents;
 pub mod task;

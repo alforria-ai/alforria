@@ -39,6 +39,7 @@ use crate::session::run_state::{RunnerError, Work};
 use crate::session::snapshot::Snapshot;
 use crate::tool::def::InstanceContext;
 use crate::tool::registry::ToolRegistry;
+use crate::tool::shell::{spawn_reader, Drained, ExitDrain};
 use crate::tool::task::TaskOps;
 use crate::Clock;
 
@@ -1179,8 +1180,20 @@ pub async fn shell_impl(
 
     let mut output = String::new();
     let mut aborted = false;
+    // Set once the shell itself has exited: what it left in the background
+    // can hold the pipe open, so from there the output is only drained.
+    let mut drain: Option<ExitDrain> = None;
 
     loop {
+        let next = async {
+            match &drain {
+                Some(drain) => drain.next(&mut chunk_rx).await,
+                None => match chunk_rx.recv().await {
+                    Some(chunk) => Drained::Chunk(chunk),
+                    None => Drained::Closed,
+                },
+            }
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -1188,8 +1201,9 @@ pub async fn shell_impl(
                 kill_process_group(pid, Duration::from_secs(3));
                 break;
             }
-            chunk = chunk_rx.recv() => match chunk {
-                Some(chunk) => {
+            _ = child.wait(), if drain.is_none() => drain = Some(ExitDrain::start()),
+            drained = next => match drained {
+                Drained::Chunk(chunk) => {
                     output.push_str(&chunk);
                     let input_map = tool_input(&part);
                     if let V1Part::Tool { state, .. } = &mut part {
@@ -1208,7 +1222,7 @@ pub async fn shell_impl(
                         }
                     }
                 }
-                None => break,
+                Drained::Closed | Drained::HeldOpen => break,
             },
         }
     }
@@ -1251,29 +1265,6 @@ pub async fn shell_impl(
         info: finished,
         parts: vec![updated],
     })
-}
-
-fn spawn_reader<R>(stream: Option<R>, chunk_tx: tokio::sync::mpsc::Sender<String>)
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    let Some(stream) = stream else { return };
-    tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut stream = stream;
-        let mut buf = [0u8; 8192];
-        loop {
-            match stream.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    if chunk_tx.send(text).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
 }
 
 /// `forceKillAfter: "3 seconds"` — SIGTERM the process group now,
@@ -1459,6 +1450,53 @@ mod substitution_tests {
         )
         .await;
         assert_eq!(out, "[x;y $(z)][`w`]");
+    }
+
+    /// `server &` keeps the output pipe open for as long as it lives; the
+    /// `shell` command ends with its shell all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_does_not_hold_the_shell_command() {
+        use super::ShellInput;
+        use crate::session::test_support::{create_engine_session, engine_with_config};
+        use alforria_schema::session_v1::{V1Part, V1ToolState};
+
+        let e = engine_with_config(
+            "prompt-shell-background",
+            Vec::new(),
+            serde_json::json!({ "shell": "sh" }),
+        );
+        let session = create_engine_session(&e);
+        let turn = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            e.prompt.shell(ShellInput {
+                session_id: session.id.clone(),
+                message_id: None,
+                agent: "build".to_string(),
+                model: None,
+                command: "sleep 60 & echo $!".to_string(),
+            }),
+        )
+        .await
+        .expect("the shell command returns while the background process lives")
+        .expect("the shell command runs");
+        let output = turn
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                V1Part::Tool {
+                    state: V1ToolState::Completed { output, .. },
+                    ..
+                } => Some(output.trim().to_string()),
+                _ => None,
+            })
+            .expect("a completed shell part");
+        let pid: libc::pid_t = output.parse().expect("the background pid");
+        assert_eq!(
+            unsafe { libc::kill(pid, libc::SIGKILL) },
+            0,
+            "the background process was left running"
+        );
     }
 
     /// The per-run floor follows one predicate

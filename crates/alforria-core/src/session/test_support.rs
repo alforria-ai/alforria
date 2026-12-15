@@ -883,9 +883,10 @@ fn engine_build_with(
     };
     let subagents =
         crate::tool::subagents::subagents_tool(truncate.clone(), agents.clone(), ops.clone());
+    let shells = crate::tool::shells::shells_tool(truncate.clone(), agents.clone(), ops.clone());
     let write = crate::tool::write::write_tool(truncate.clone(), agents, None, None, None);
     let registry = crate::tool::registry::ToolRegistry::new(
-        [vec![task, subagents, read, write], search].concat(),
+        [vec![task, subagents, shells, read, write], search].concat(),
         Vec::new(),
         crate::tool::registry::RuntimeFlags::default(),
         Arc::new(RegistryStubAgents),
