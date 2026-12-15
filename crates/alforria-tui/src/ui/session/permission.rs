@@ -871,5 +871,14 @@ pub fn mouse_select(app: &mut App, column: u16, row: u16) -> Option<Vec<Effect>>
         .sync
         .session(&request.session_id)
         .and_then(|session| session.parent_id.clone());
+    if app.ui.permission.stage == PermissionStage::Always {
+        app.ui.permission.stage = PermissionStage::Permission;
+        app.ui.permission.selected = 0;
+        return Some(if selected == 0 {
+            vec![reply_effect(&request, PermissionV1Reply::Always, None)]
+        } else {
+            Vec::new()
+        });
+    }
     Some(select(app, &request, session_parent))
 }

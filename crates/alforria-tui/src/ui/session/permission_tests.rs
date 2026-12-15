@@ -561,3 +561,81 @@ fn a_workflow_approval_shows_the_script_about_to_run() {
     assert!(screen.contains("Workflow audit"), "{screen}");
     assert!(screen.contains("agent('look around')"), "{screen}");
 }
+
+#[test]
+fn mouse_confirms_the_always_stage() {
+    let mut app = app_with_request("ses_parent", request("per_1", "ses_parent", "bash"));
+    app.ui.terminal_width = 80;
+    app.ui.terminal_height = 24;
+    let backend = ratatui::backend::TestBackend::new(80, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| crate::ui::view(&mut app, frame))
+        .unwrap();
+
+    // Click "Allow always" to enter the confirmation stage.
+    let row = app.ui.permission.clicks[0].row;
+    let (column, _) = app.ui.permission.clicks[0].buttons[1];
+    let effects = update(
+        &mut app,
+        crate::state::Msg::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: column + 1,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.ui.permission.stage, PermissionStage::Always);
+
+    // Re-render the Always stage, then click its Confirm button.
+    terminal
+        .draw(|frame| crate::ui::view(&mut app, frame))
+        .unwrap();
+    let row = app.ui.permission.clicks[0].row;
+    let (column, _) = app.ui.permission.clicks[0].buttons[0];
+    let effects = update(
+        &mut app,
+        crate::state::Msg::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: column + 1,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(
+        effects,
+        vec![crate::state::Effect::PermissionReply {
+            request_id: "per_1".into(),
+            reply: PermissionV1Reply::Always,
+            message: None,
+        }]
+    );
+}
+
+#[test]
+fn mouse_cancels_the_always_stage() {
+    let mut app = app_with_request("ses_parent", request("per_1", "ses_parent", "bash"));
+    app.ui.terminal_width = 80;
+    app.ui.terminal_height = 24;
+    let backend = ratatui::backend::TestBackend::new(80, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    app.ui.permission.stage = PermissionStage::Always;
+    terminal
+        .draw(|frame| crate::ui::view(&mut app, frame))
+        .unwrap();
+
+    let row = app.ui.permission.clicks[0].row;
+    let (column, _) = app.ui.permission.clicks[0].buttons[1];
+    let effects = update(
+        &mut app,
+        crate::state::Msg::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: column + 1,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.ui.permission.stage, PermissionStage::Permission);
+}
