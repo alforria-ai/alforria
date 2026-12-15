@@ -7,8 +7,21 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-15
+
 ### Added
 
+- Background processes. `bash` takes `background: true` for a server, a
+  watcher or a long build, and a new `shells` tool lists, reads, waits for and
+  kills what it started. The agent is told when one ends by itself. They end
+  when killed, when their session is deleted or when alforria exits.
+- You can see and stop them: rows with live output above the composer in the
+  web UI, a sidebar section and `/shells` in the terminal UI. For other
+  clients, `GET /session/{id}/shells`, `GET` and `DELETE …/shells/{shellID}`
+  and the `shells.changed` event.
+- A list of what you answered "always" to, where each can be forgotten: web
+  Settings → Permissions, and `/approvals` in the terminal UI.
+- A Nix flake: package, overlay, NixOS module and dev shell.
 - `EngineSeams::custom_tools`: a program that embeds the server
   (`production_context`) can register its own tools. They follow the
   built-ins in the tool list and go through the same permission rules.
@@ -17,8 +30,27 @@ pre-1.0, so minor releases may include breaking changes.
   the session as having seen outside content. Custom and MCP tools stay
   outside content by default.
 
+### Changed
+
+- An "always" answer to a permission request is stored with the project and
+  outlives a restart; before, it was forgotten when alforria exited. It never
+  lifts a `deny` rule. Answers given in a folder outside any repository, and
+  to the repeated-call check (`doom_loop`), are still forgotten on exit.
+- "Always" for a path in a temporary directory (`/tmp`, `$TMPDIR`) covers that
+  whole directory. A link in it that leads elsewhere is asked about as the
+  place it leads to.
+
 ### Fixed
 
+- A command that left a process behind (`server &`) blocked the agent forever,
+  past the timeout and deaf to an abort. The same went for the session `shell`
+  command and for inline `` !`cmd` `` in command templates.
+- Terminal UI: clicking Confirm on the "Always allow" step replied "once", so
+  the same permission was asked again, and clicking Cancel reopened the step.
+- Terminal UI: with a dialog open, what it had loaded only showed after the
+  next key press.
+- A single turn too large for the model's context is compacted instead of
+  failing the session.
 - The DeepSeek image-placeholder neutralization now also fires for provider
   aliases that route onto a DeepSeek backend: sessions on
   `libertai/coding-model` faulted with `FaultAPIError` whenever their history
@@ -1320,7 +1352,8 @@ First release.
 - The Rust workspace: schema, LLM, core, server, TUI, embedded UI, and CLI
   crates.
 
-[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.8...HEAD
+[Unreleased]: https://github.com/alforria-ai/alforria/compare/v0.4.9...HEAD
+[0.4.9]: https://github.com/alforria-ai/alforria/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/alforria-ai/alforria/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/alforria-ai/alforria/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/alforria-ai/alforria/compare/v0.4.5...v0.4.6
