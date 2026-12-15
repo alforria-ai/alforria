@@ -1,7 +1,9 @@
 // How the system talks about subagents in text meant for the model, read back
 // for a person.
 export type Note =
-  { kind: "update"; session: string; state: string; summary: string } | { kind: "resume"; error: string }
+  | { kind: "update"; session: string; state: string; summary: string }
+  | { kind: "resume"; error: string }
+  | { kind: "shell"; state: string; summary: string }
 
 export const firstLine = (text: string) =>
   text
@@ -28,6 +30,8 @@ export function noteOf(text: string): Note | undefined {
   const update = /^<task id="([^"]+)" state="([^"]+)">\s*<summary>([\s\S]*?)<\/summary>/.exec(text)
   if (update)
     return { kind: "update", session: update[1]!, state: update[2]!, summary: updateSummary(unescape(update[3]!)) }
+  const shell = /^<shell id="[^"]+" state="([^"]+)">\s*<summary>([\s\S]*?)<\/summary>/.exec(text)
+  if (shell) return { kind: "shell", state: shell[1]!, summary: unescape(shell[2]!) }
   return undefined
 }
 

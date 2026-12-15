@@ -160,6 +160,8 @@ const CWD_ROUTES: &[&str] = &[
     "/workflow/run/{runID}/wait",
     "/workflow/run/{runID}/abort",
     "/session/{sessionID}/goal",
+    "/session/{sessionID}/shells",
+    "/session/{sessionID}/shells/{shellID}",
     "/file/ticket",
     "/file/raw",
     "/file/content",
@@ -299,6 +301,9 @@ mod tests {
             ("POST", "/experimental/session/ses_1/background"),
             ("POST", "/experimental/worktree"),
             // Under the families that are listed, anything that is not.
+            ("GET", "/session/ses_1/shells"),
+            ("GET", "/session/ses_1/shells/sh_1"),
+            ("DELETE", "/session/ses_1/shells/sh_1"),
             ("POST", "/trigger/trg_1/fire"),
             ("PUT", "/trigger/trg_1"),
             ("POST", "/trigger/trg_1/runs"),
@@ -403,6 +408,7 @@ mod tests {
         assert!(defaults_to_cwd("/memory/mem_1"));
         assert!(defaults_to_cwd("/workflow/run"));
         assert!(defaults_to_cwd("/session/ses_1/goal"));
+        assert!(defaults_to_cwd("/session/ses_1/shells/sh_1"));
         assert!(!defaults_to_cwd("/session/ses_1"));
     }
 }

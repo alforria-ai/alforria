@@ -112,6 +112,7 @@ fn in_flight(ctx: &ServerContext) -> u64 {
 /// Kill what the agent still has running: terminals first, then every tool
 /// process group that outlived its turn.
 pub(crate) fn kill_processes(ctx: &ServerContext, report: &mut ShutdownReport) {
+    alforria_core::tool::shell::jobs::closing();
     report.terminals = ctx.ptys.kill_all();
     report.processes = alforria_core::process_group::kill_all();
 }

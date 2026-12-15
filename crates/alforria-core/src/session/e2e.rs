@@ -838,6 +838,128 @@ mod tests {
         assert_eq!(state.last_text.as_deref(), Some("the child's answer"));
     }
 
+    /// With a generated message id: under the fixed clock ids decide the
+    /// order, and `msg_user1` sorts after every generated one.
+    #[cfg(unix)]
+    fn real_id(input: PromptInput) -> PromptInput {
+        PromptInput {
+            message_id: None,
+            ..input
+        }
+    }
+
+    /// A background shell of `session_id` that has ended.
+    #[cfg(unix)]
+    async fn ended_shell(
+        session_id: &str,
+        command: &str,
+    ) -> std::sync::Arc<crate::tool::shell::jobs::Job> {
+        let spawner: std::sync::Arc<dyn crate::tool::shell::ShellSpawner> =
+            std::sync::Arc::new(crate::tool::shell::TokioSpawner);
+        let job = crate::tool::shell::jobs::start(
+            &spawner,
+            session_id,
+            crate::tool::shell::ShellSpawn {
+                shell: "sh".to_string(),
+                command: command.to_string(),
+                cwd: std::env::temp_dir(),
+                outside_run: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        job.done().await;
+        job
+    }
+
+    #[cfg(unix)]
+    fn texts(e: &Engine, session_id: &str) -> Vec<String> {
+        e.services
+            .messages
+            .stream(session_id)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .flat_map(|message| message.parts)
+            .filter_map(|part| match part {
+                V1Part::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_shell_that_ends_wakes_its_session() {
+        let e = engine(
+            "e2e-shell-wakes",
+            vec![text_stream("started"), text_stream("looking into it")],
+        );
+        let session = create_engine_session(&e);
+        run_prompt(&e, real_id(prompt_input(&session.id, "build it"))).await;
+        let job = ended_shell(&session.id, "echo '<b>no such file'; exit 2").await;
+        e.ops.report_shell(job.clone()).await;
+
+        let said = texts(&e, &session.id);
+        let note = &said[said.len() - 2];
+        assert!(
+            note.starts_with(&format!(
+                "<shell id=\"{}\" state=\"error\">\n<summary>Background command exited with code 2: echo",
+                job.id
+            )),
+            "{note}"
+        );
+        assert!(note.contains("&lt;b>no such file"), "{note}");
+        assert_eq!(said.last().unwrap(), "looking into it");
+
+        // Told once.
+        let count = |e: &Engine| texts(e, &session.id).len();
+        e.ops.report_shell(job).await;
+        assert_eq!(count(&e), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_shell_does_not_wake_a_session_that_knows_or_was_stopped() {
+        let e = engine("e2e-shell-quiet", vec![text_stream("started")]);
+        let session = create_engine_session(&e);
+        run_prompt(&e, real_id(prompt_input(&session.id, "build it"))).await;
+
+        let seen = ended_shell(&session.id, "true").await;
+        seen.report();
+        e.ops.report_shell(seen).await;
+
+        let stopped = ended_shell(&session.id, "true").await;
+        stopped.hush();
+        e.ops.report_shell(stopped).await;
+
+        assert_eq!(texts(&e, &session.id), ["build it", "started"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_shell_of_a_finished_subagent_reports_to_the_parent() {
+        let e = engine(
+            "e2e-shell-parent",
+            vec![
+                task_call(),
+                text_stream("the child's answer"),
+                text_stream("parent continues"),
+                text_stream("parent was told"),
+            ],
+        );
+        let session = create_engine_session(&e);
+        run_prompt(&e, real_id(prompt_input(&session.id, "spawn a subagent"))).await;
+        let child = child_of(&e, &session.id);
+        let job = ended_shell(&child, "echo built").await;
+        e.ops.report_shell(job).await;
+        let parent = texts(&e, &session.id);
+        assert!(parent[parent.len() - 2].contains("state=\"completed\""));
+        assert_eq!(parent.last().unwrap(), "parent was told");
+        assert_eq!(texts(&e, &child).last().unwrap(), "the child's answer");
+    }
+
     #[tokio::test]
     async fn a_prompt_naming_no_agent_keeps_a_subagent_its_agent() {
         let e = engine(

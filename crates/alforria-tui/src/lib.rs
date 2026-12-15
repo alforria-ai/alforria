@@ -1038,6 +1038,11 @@ pub async fn execute_effect(
                         session_id: session_id.clone(),
                     };
                     Box::pin(execute_effect(app, Arc::clone(&api), goal)).await;
+                    let shells = Effect::ShellsRefresh {
+                        session_id: session_id.clone(),
+                        shell: None,
+                    };
+                    Box::pin(execute_effect(app, Arc::clone(&api), shells)).await;
                     // `Task`'s `onMount` sync (`session/index.tsx:2215-2328`).
                     let children = state::sync::unsynced_task_children(
                         &app.lock().await.state.sync,
@@ -1130,6 +1135,43 @@ pub async fn execute_effect(
                     None => goals.remove(&session_id),
                 };
             }
+        }
+        Effect::ShellsRefresh { session_id, shell } => {
+            // As for the goal: a failed read keeps what is shown.
+            let location = Location::default();
+            let Ok(mut shells) = api.background_shells(&location, &session_id).await else {
+                return;
+            };
+            if let Some(shell) = shell {
+                if let Ok(read) = api.background_shell(&location, &session_id, &shell).await {
+                    if let Some(slot) = shells.iter_mut().find(|item| item.id == read.id) {
+                        *slot = read;
+                    }
+                }
+            }
+            let mut app = app.lock().await;
+            ui::session::shells::apply(&mut app, session_id, shells);
+        }
+        Effect::ShellKill {
+            session_id,
+            shell_id,
+        } => {
+            let killed = api
+                .background_shell_kill(&Location::default(), &session_id, &shell_id)
+                .await;
+            if let Err(error) = killed {
+                app.lock().await.show_toast(state::Toast {
+                    title: None,
+                    variant: state::ToastVariant::Error,
+                    message: format!("Could not stop the background shell: {error}"),
+                    duration_ms: 5000,
+                });
+            }
+            let refresh = Effect::ShellsRefresh {
+                session_id,
+                shell: None,
+            };
+            Box::pin(execute_effect(app, api, refresh)).await;
         }
         Effect::WorkflowsRefresh { definitions } => {
             let location = workflow_runs_location(&*app.lock().await);

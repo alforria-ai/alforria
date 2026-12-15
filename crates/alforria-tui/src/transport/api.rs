@@ -250,6 +250,22 @@ pub struct Goal {
     pub rounds: u64,
 }
 
+/// A background shell the agent started (`GET /session/{id}/shells`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shell {
+    pub id: String,
+    pub command: String,
+    /// `running` | `exited` | `killed`.
+    pub status: String,
+    #[serde(default)]
+    pub exit: Option<i64>,
+    pub started_at: u64,
+    /// Its latest output; only when one shell is read.
+    #[serde(default)]
+    pub output: Option<String>,
+}
+
 #[async_trait]
 pub trait ServerApi: Send + Sync {
     /// Recent commits from the server's selected repository (alforria extension).
@@ -304,6 +320,27 @@ pub trait ServerApi: Send + Sync {
     /// default (no goal).
     async fn session_goal(&self, _loc: &Location, _session_id: &str) -> Result<Option<Goal>> {
         Ok(None)
+    }
+    /// alforria extension: the background shells of the session and its
+    /// subagents. Test doubles keep the defaults (none).
+    async fn background_shells(&self, _loc: &Location, _session_id: &str) -> Result<Vec<Shell>> {
+        Ok(Vec::new())
+    }
+    async fn background_shell(
+        &self,
+        _loc: &Location,
+        _session: &str,
+        _shell: &str,
+    ) -> Result<Shell> {
+        Err(anyhow!("background shells are not available"))
+    }
+    async fn background_shell_kill(
+        &self,
+        _loc: &Location,
+        _session: &str,
+        _shell: &str,
+    ) -> Result<Shell> {
+        Err(anyhow!("background shells are not available"))
     }
     // alforria extension: dynamic workflows. Test doubles keep the defaults.
     async fn workflow_list(&self, _loc: &Location) -> Result<Vec<WorkflowDefinition>> {
@@ -827,6 +864,26 @@ impl ServerApi for HttpServerApi {
     async fn session_goal(&self, loc: &Location, session_id: &str) -> Result<Option<Goal>> {
         self.get(&format!("/session/{}/goal", seg(session_id)), loc)
             .await
+    }
+
+    async fn background_shells(&self, loc: &Location, session_id: &str) -> Result<Vec<Shell>> {
+        self.get(&format!("/session/{}/shells", seg(session_id)), loc)
+            .await
+    }
+
+    async fn background_shell(&self, loc: &Location, session: &str, shell: &str) -> Result<Shell> {
+        let path = format!("/session/{}/shells/{}", seg(session), seg(shell));
+        self.get(&path, loc).await
+    }
+
+    async fn background_shell_kill(
+        &self,
+        loc: &Location,
+        session: &str,
+        shell: &str,
+    ) -> Result<Shell> {
+        let path = format!("/session/{}/shells/{}", seg(session), seg(shell));
+        self.json(Method::DELETE, &path, loc, &[], None).await
     }
 
     async fn session_diff(

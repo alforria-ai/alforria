@@ -613,7 +613,6 @@ export function Composer(props: { sessionID: string }) {
         placeholder={`Message ${agent()} — @ for files, / for commands`}
         aria-label={`Message ${session()?.title ?? "session"}`}
         aria-haspopup="listbox"
-        aria-expanded={pop() ? "true" : "false"}
         aria-controls={pop() ? "composer-popover" : undefined}
         aria-activedescendant={pop() ? `composer-option-${pop()!.sel}` : undefined}
         onInput={() => {

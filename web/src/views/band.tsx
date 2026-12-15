@@ -66,7 +66,7 @@ export function Band(props: {
           <span class="dim">{/^\d/.test(server.version) ? `v${server.version}` : server.version}</span>
         </Show>
       </button>
-      <button class="cmd" aria-label="Search sessions, files and commands" onClick={props.onPalette}>
+      <button class="cmd" title="Search sessions, files, commands" onClick={props.onPalette}>
         <Icon name="search" />
         <span>Search sessions, files, commands</span>
         <kbd>⌘K</kbd>
@@ -88,12 +88,7 @@ export function Band(props: {
           <Icon name="sliders" />
         </button>
       </div>
-      <button
-        class="wait-count"
-        classList={{ lit: n() > 0 }}
-        aria-label={`${n()} waiting on you`}
-        onClick={props.onQueue}
-      >
+      <button class="wait-count" classList={{ lit: n() > 0 }} onClick={props.onQueue}>
         <span class="n" ref={count}>
           {n()}
         </span>

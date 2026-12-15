@@ -1311,6 +1311,21 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
             truncate.clone(),
             Arc::new(alforria_core::tool::shell::TokioSpawner),
         )
+        .with_observer({
+            let (events, ops) = (services.events.clone(), ops.clone());
+            Arc::new(move |job, change| {
+                use alforria_core::tool::shell::jobs;
+                let _ = events.publish(
+                    &jobs::SHELLS_CHANGED,
+                    jobs::changed(&job.session_id),
+                    Default::default(),
+                );
+                if change == jobs::Change::Ended {
+                    let (ops, job) = (ops.clone(), job.clone());
+                    tokio::spawn(async move { ops.report_shell(job).await });
+                }
+            })
+        })
         .def(agents.clone()),
     );
     let mut builtin = vec![
@@ -1582,6 +1597,15 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
     });
 
     ops.bind(prompt.clone());
+    services.run_state.on_cancel({
+        // Weak: the ops hold the prompt, which holds the run state.
+        let ops = Arc::downgrade(&ops);
+        move |session_id| {
+            if let Some(ops) = ops.upgrade() {
+                ops.hush_shells(session_id);
+            }
+        }
+    });
     workflow_ops.bind(prompt.clone());
     trigger_ops.bind(prompt.clone());
     if input.runtime.schedule {

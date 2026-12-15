@@ -2402,6 +2402,23 @@ button.tool-row:hover {
   flex: 0 1 auto;
   text-align: left;
 }
+.work-row.shell .what {
+  flex: 1;
+  max-width: none;
+  text-align: left;
+  font: 400 12px/1.4 var(--f-mono);
+}
+.shell-output {
+  margin: 2px 0 6px 17px;
+  padding: 6px 8px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  font: 400 11.5px/1.5 var(--f-mono);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .goal-full {
   padding: 2px 0 6px 17px;
   color: var(--ink-2);
@@ -2685,6 +2702,8 @@ button.tool-row:hover {
   .queue-dock .link-btn,
   .composer .queue-btn,
   .work-row.goal .link-btn,
+  .work-row.shell .link-btn,
+  .work-row.shell .what,
   .review-note .link-btn {
     min-height: 40px;
   }

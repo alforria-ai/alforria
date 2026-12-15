@@ -10,6 +10,7 @@ import {
   applyEarlier,
   applyGoal,
   applyMessages,
+  applyShells,
   applySnapshot,
   applyTail,
   dropSession,
@@ -124,23 +125,29 @@ export async function loadTranscript(sessionID: string) {
     forget(sessionID)
     return
   }
-  void loadGoal(sessionID)
+  void loadExtras(sessionID)
 }
 
 /**
- * A session's goal, read once with its transcript; `goal.changed` keeps it
- * live after that. A server without the route simply has no goals.
+ * A session's goal and background shells, read once with its transcript;
+ * `goal.changed` and `shells.changed` keep them live after that. A server
+ * without the routes simply has none.
  */
-async function loadGoal(sessionID: string) {
-  try {
-    const directory = state.sessions[sessionID]?.directory ?? (await api.session(sessionID)).directory
-    await withSnapshot(
+async function loadExtras(sessionID: string) {
+  // Not there to read: the event stream still reports changes.
+  const ignore = () => undefined
+  const directory = state.sessions[sessionID]?.directory ?? (await api.session(sessionID).catch(ignore))?.directory
+  if (!directory) return
+  await Promise.all([
+    withSnapshot(
       () => api.goal(sessionID, directory),
       (d, goal) => applyGoal(d, sessionID, goal),
-    )
-  } catch {
-    // Not there to read: the event stream still reports changes.
-  }
+    ).catch(ignore),
+    withSnapshot(
+      () => api.shells(sessionID, directory),
+      (d, shells) => applyShells(d, sessionID, shells),
+    ).catch(ignore),
+  ])
 }
 
 const earlierLoads = new Map<string, Promise<boolean>>()

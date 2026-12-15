@@ -14,6 +14,7 @@ import type {
   PermissionRequest,
   QuestionRequest,
   Session,
+  Shell,
   SessionStatus,
   Todo,
   WorkflowDefinition,
@@ -271,6 +272,13 @@ export const api = {
   todos: (id: string) => request<Todo[]>("GET", `/session/${id}/todo`),
   /** The session's goal, or `null`. An alforria extension: it takes the session's directory. */
   goal: (id: string, directory: string) => request<Goal | null>("GET", `/session/${id}/goal`, { directory }),
+  /** Background shells of the session and its subagents. An alforria extension, like the goal. */
+  shells: (id: string, directory: string) => request<Shell[]>("GET", `/session/${id}/shells`, { directory }),
+  /** One of them with its latest output; reading it does not take it from the agent. */
+  shellOutput: (id: string, shellID: string, directory: string) =>
+    request<Shell & { output: string }>("GET", `/session/${id}/shells/${shellID}`, { directory }),
+  killShell: (id: string, shellID: string, directory: string) =>
+    request<Shell>("DELETE", `/session/${id}/shells/${shellID}`, { directory }),
   /** TS answers [] without a messageID; a turn's diff is its user message's `summary.diffs`. */
   diff: (id: string, messageID?: string) =>
     request<SnapshotFileDiff[]>("GET", `/session/${id}/diff`, { query: { messageID } }),

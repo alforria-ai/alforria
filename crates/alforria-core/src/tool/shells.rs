@@ -149,7 +149,7 @@ fn run(
                 if !job.status().is_running() {
                     return Ok(result(&job, Some("It was not running.")));
                 }
-                job.kill().await;
+                job.kill(false).await;
                 Ok(result(&job, None))
             }
             other => Err(ToolError::InvalidArguments {
@@ -164,7 +164,7 @@ fn run(
 fn result(job: &Job, note: Option<&str>) -> ExecuteResult {
     // Before the output: what a shell prints as it ends is then never
     // reported under a state that says it ended already without it.
-    let status = job.status();
+    let status = job.report();
     let unread = job.read();
     let mut output = format!("{} [{}] {}\n", job.id, status.label(), job.command);
     if let Some(note) = note {
@@ -197,7 +197,7 @@ fn render_list(shells: &[Arc<Job>]) -> String {
             format!(
                 "- {} [{}] {} (in {}, started {}s ago)",
                 job.id,
-                job.status().label(),
+                job.report().label(),
                 job.command,
                 job.cwd.display(),
                 job.age().as_secs()

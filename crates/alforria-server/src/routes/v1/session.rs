@@ -370,7 +370,7 @@ fn defect(err: impl std::fmt::Display) -> ServerError {
 }
 
 /// `mapStorageNotFound` (`handlers/session-errors.ts:6-8`).
-fn session_error(err: SessionError) -> ServerError {
+pub(crate) fn session_error(err: SessionError) -> ServerError {
     match err {
         SessionError::NotFound(e) => ApiError::not_found(e.message).into(),
         // alforria extension (a revert refused in a guarded session).

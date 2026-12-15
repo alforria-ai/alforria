@@ -124,6 +124,29 @@ async function seed(): Promise<Seeded[]> {
     if (properties.status.type === "busy") ran.add(properties.sessionID)
   })
 
+  const finished = (id: string) => ran.has(id) && status.get(id) === "idle"
+  const settle = (item: Seeded) => {
+    const at = api.at(item.directory)
+    const reached = async () => {
+      switch (item.state) {
+        case "idle":
+          return finished(item.id)
+        case "busy":
+          return status.get(item.id) === "busy"
+        case "permission":
+          return (await at.get<{ sessionID: string }[]>("/permission")).some((ask) => ask.sessionID === item.id)
+        case "question":
+          return (await at.get<{ sessionID: string }[]>("/question")).some((ask) => ask.sessionID === item.id)
+        case "error": {
+          if (!finished(item.id)) return false
+          const messages = await at.get<{ info: { error?: unknown } }[]>(`/session/${item.id}/message`)
+          return messages.some((message) => message.info.error)
+        }
+      }
+    }
+    return waitUntil(`"${item.title}" to reach ${item.state}`, reached, 60_000)
+  }
+
   const out: Seeded[] = []
   for (const project of projects) {
     const directory = join(PROJECTS, project.name)
@@ -134,34 +157,14 @@ async function seed(): Promise<Seeded[]> {
         parts: [{ type: "text", text: def.script.prompt }],
         model: MODEL_REF,
       })
-      out.push({ project: project.name, directory, id: session.id, title: def.script.title, state: def.state })
+      const item = { project: project.name, directory, id: session.id, title: def.script.title, state: def.state }
+      out.push(item)
+      // One ask at a time: the queue lists them oldest first, always in this order.
+      if (def.state === "permission" || def.state === "question") await settle(item)
     }
   }
 
-  const finished = (id: string) => ran.has(id) && status.get(id) === "idle"
-  await Promise.all(
-    out.map((item) => {
-      const at = api.at(item.directory)
-      const reached = async () => {
-        switch (item.state) {
-          case "idle":
-            return finished(item.id)
-          case "busy":
-            return status.get(item.id) === "busy"
-          case "permission":
-            return (await at.get<{ sessionID: string }[]>("/permission")).some((ask) => ask.sessionID === item.id)
-          case "question":
-            return (await at.get<{ sessionID: string }[]>("/question")).some((ask) => ask.sessionID === item.id)
-          case "error": {
-            if (!finished(item.id)) return false
-            const messages = await at.get<{ info: { error?: unknown } }[]>(`/session/${item.id}/message`)
-            return messages.some((message) => message.info.error)
-          }
-        }
-      }
-      return waitUntil(`"${item.title}" to reach ${item.state}`, reached, 60_000)
-    }),
-  )
+  await Promise.all(out.map(settle))
   stream.close()
   writeJson(FLEET, out)
   return out

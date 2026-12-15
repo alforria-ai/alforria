@@ -236,6 +236,15 @@ pub enum PendingDialog {
     WorkflowDelete {
         name: String,
     },
+    /// The session's background shells (alforria extension).
+    Shells {
+        session_id: String,
+    },
+    /// One of them: its latest output, and the button that stops it.
+    Shell {
+        session_id: String,
+        shell_id: String,
+    },
     CommandPalette,
     SessionList,
     Model,
@@ -714,6 +723,16 @@ pub enum Effect {
     GoalRefresh {
         session_id: String,
     },
+    /// Read a session's background shells, and the output of `shell` while
+    /// its dialog is open.
+    ShellsRefresh {
+        session_id: String,
+        shell: Option<String>,
+    },
+    ShellKill {
+        session_id: String,
+        shell_id: String,
+    },
     /// Read the workflow runs, and the saved workflows if asked.
     WorkflowsRefresh {
         definitions: bool,
@@ -1024,6 +1043,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                 effects.extend(crate::attention::on_bus_event(app, &event.event));
                 crate::ui::workflows::on_bus_event(app, &event.event);
                 effects.extend(goal_refresh(app, &event.event));
+                effects.extend(crate::ui::session::shells::on_bus_event(app, &event.event));
             }
         }
         // Only presses act. A release (reported where the terminal sends
@@ -1244,6 +1264,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             }
             effects.extend(crate::ui::workflows::on_tick(app, now_ms));
             effects.extend(goal_poll(app, now_ms));
+            effects.extend(crate::ui::session::shells::on_tick(app, now_ms));
             app.ui.startup_loading.poll(now_ms);
             if app.state.sync.status == Some(crate::state::sync::SyncStatus::Complete) {
                 app.ui.startup_ready = true;
@@ -1476,6 +1497,7 @@ pub fn next_tick_in(app: &App, now_ms: u64) -> Option<u64> {
         app.keymap.pending_deadline(),
         app.ui.session_search.due_at,
         crate::ui::workflows::next_poll_at(app, now_ms),
+        crate::ui::session::shells::next_poll_at(app),
     ];
     if app.ui.prompt_focused && app.config.cursor_blinks() {
         deadlines.push(Some((now_ms / BLINK_MS + 1) * BLINK_MS));

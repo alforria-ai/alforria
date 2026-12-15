@@ -986,6 +986,22 @@ impl ExitDrain {
     }
 }
 
+/// Decode `bytes`, leaving behind a character cut off at their end.
+fn take_text(bytes: &mut Vec<u8>) -> String {
+    // At most the last three bytes can be one.
+    let cut = (1..=bytes.len().min(3))
+        .map(|back| bytes.len() - back)
+        .find(|&at| bytes[at] & 0xc0 != 0x80)
+        .filter(|&at| {
+            matches!(std::str::from_utf8(&bytes[at..]), Err(err) if err.error_len().is_none())
+        })
+        .unwrap_or(bytes.len());
+    let rest = bytes.split_off(cut);
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    *bytes = rest;
+    text
+}
+
 /// Forward a child's output until its pipe closes. Once nobody receives it
 /// any more the output is still read, and dropped: closing the pipe would
 /// kill a server the command left in the background at its next print.
@@ -998,18 +1014,24 @@ where
         use tokio::io::AsyncReadExt;
         let mut chunk_tx = Some(chunk_tx);
         let mut buf = [0u8; 8192];
+        // The start of a character whose rest the next read brings.
+        let mut partial: Vec<u8> = Vec::new();
         loop {
-            match stream.read(&mut buf).await {
+            let n = match stream.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if let Some(tx) = &chunk_tx {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        if tx.send(text).await.is_err() {
-                            chunk_tx = None;
-                        }
-                    }
-                }
+                Ok(n) => n,
+            };
+            let Some(tx) = &chunk_tx else { continue };
+            partial.extend_from_slice(&buf[..n]);
+            let text = take_text(&mut partial);
+            if !text.is_empty() && tx.send(text).await.is_err() {
+                chunk_tx = None;
             }
+        }
+        if let (Some(tx), false) = (chunk_tx, partial.is_empty()) {
+            let _ = tx
+                .send(String::from_utf8_lossy(&partial).into_owned())
+                .await;
         }
     });
 }
@@ -1407,6 +1429,7 @@ async fn run_background(
     shell: String,
     command: String,
     cwd: PathBuf,
+    observer: Option<jobs::Observer>,
     ctx: &ToolCtxRef<'_>,
 ) -> Result<ExecuteResult, ToolError> {
     let job = jobs::start(
@@ -1418,17 +1441,18 @@ async fn run_background(
             cwd,
             outside_run: ctx.instance.write_guard.is_some(),
         },
+        observer,
     )
     .await?;
     tokio::select! {
         _ = job.done() => {}
         _ = tokio::time::sleep(BACKGROUND_STARTUP) => {}
         _ = ctx.abort.cancelled() => {
-            job.kill().await;
+            job.kill(true).await;
             return Err(ToolError::Aborted);
         }
     }
-    let status = job.status();
+    let status = job.report();
     let printed = job.read().text;
     let (max_lines, max_bytes) = truncate.limits().await;
     let (mut output, cut) = tail(&printed, max_lines, max_bytes);
@@ -1441,7 +1465,7 @@ async fn run_background(
     }
     let (id, label) = (&job.id, status.label());
     output += &if status.is_running() {
-        format!("\n\n<shell_metadata>\nRunning in the background as {id}. Use the shells tool with this id to read its output, wait for it or kill it.\n</shell_metadata>")
+        format!("\n\n<shell_metadata>\nRunning in the background as {id}. Use the shells tool with this id to read its output, wait for it or kill it. You will be told if it ends by itself.\n</shell_metadata>")
     } else {
         format!("\n\n<shell_metadata>\nThe background command has already ended: {label}.\n</shell_metadata>")
     };
@@ -1482,6 +1506,8 @@ pub struct ShellTool {
     pub default_timeout_ms: u64,
     pub truncate: Arc<dyn Truncate>,
     pub spawner: Arc<dyn ShellSpawner>,
+    /// Told when a background shell starts and ends.
+    pub observer: Option<jobs::Observer>,
 }
 
 impl ShellTool {
@@ -1496,7 +1522,13 @@ impl ShellTool {
             default_timeout_ms,
             truncate,
             spawner,
+            observer: None,
         }
+    }
+
+    pub fn with_observer(mut self, observer: jobs::Observer) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     /// `ShellPrompt.render` (shell.ts:597-604) — rendered once per instance.
@@ -1521,6 +1553,7 @@ impl ShellTool {
         let default_timeout_ms = self.default_timeout_ms;
         let truncate = Arc::clone(&self.truncate);
         let spawner = Arc::clone(&self.spawner);
+        let observer = self.observer.clone();
         define::<Parameters, _>(
             TOOL_ID,
             rendered.description,
@@ -1529,7 +1562,8 @@ impl ShellTool {
             Arc::clone(&self.truncate),
             agents,
             move |params: Parameters, ctx: ToolCtxRef<'_>| {
-                let (shell, default_timeout_ms, truncate, spawner) = (
+                let (observer, shell, default_timeout_ms, truncate, spawner) = (
+                    observer.clone(),
                     shell.clone(),
                     default_timeout_ms,
                     Arc::clone(&truncate),
@@ -1579,6 +1613,7 @@ impl ShellTool {
                             shell,
                             params.command,
                             cwd,
+                            observer,
                             &ctx,
                         )
                         .await;
@@ -2908,5 +2943,18 @@ mod tests {
         }
         assert!(gone, "the abort left the background process running");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_kept_whole() {
+        let mut bytes = "a\u{e9}".as_bytes()[..2].to_vec();
+        assert_eq!(take_text(&mut bytes), "a");
+        bytes.push("\u{e9}".as_bytes()[1]);
+        assert_eq!(take_text(&mut bytes), "\u{e9}");
+        assert!(bytes.is_empty());
+        // Not the start of anything: decoded lossily, never held back.
+        let mut bad = vec![b'x', 0xff];
+        assert_eq!(take_text(&mut bad), "x\u{fffd}");
+        assert!(bad.is_empty());
     }
 }

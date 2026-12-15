@@ -68,6 +68,7 @@ beforeEach(() => {
     messagePage: vi.fn(async () => ({ items: [] })),
     todos: vi.fn(async () => []),
     goal: vi.fn(async () => null),
+    shells: vi.fn(async () => []),
     session: vi.fn(async () => Promise.reject(notFound())),
     providers: vi.fn(async () => ({ providers: [], default: {} })),
     vcs: vi.fn(async () => ({})),

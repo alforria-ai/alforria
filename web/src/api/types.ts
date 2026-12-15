@@ -77,6 +77,25 @@ export interface GoalChanged {
   properties: { sessionID: string; goal: Goal | null }
 }
 
+// alforria extension — background shells (hand-written, like goals).
+export interface Shell {
+  id: string
+  /** The session whose agent started it. */
+  sessionID: string
+  command: string
+  cwd: string
+  status: "running" | "exited" | "killed"
+  /** The exit code of an `exited` shell; absent when a signal ended it. */
+  exit?: number
+  startedAt: number
+}
+
+/** `shells.changed`: one started or ended; carries all of that session's own. */
+export interface ShellsChanged {
+  type: "shells.changed"
+  properties: { sessionID: string; shells: Shell[] }
+}
+
 // alforria extension — dynamic workflows (hand-written; no upstream schema).
 export type WorkflowSource = "project" | "global" | "external" | "builtin"
 export type WorkflowState = "queued" | "running" | "completed" | "failed" | "cancelled"

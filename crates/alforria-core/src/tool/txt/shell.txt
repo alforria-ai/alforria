@@ -20,6 +20,7 @@ ${commandSection}
 - Set `background` to true for a command that does not exit by itself (a dev server, a watcher) or that you do not want to wait for. Without it the command blocks you until the timeout and is then killed.
 - Do not add `&`, `nohup` or `setsid` to such a command: `background` is what lets you manage it.
 - The call returns a shell id with the first output. Use the `shells` tool with it to read later output, wait for the command to end, or kill it.
+- You are told when it ends by itself, so do not poll for that.
 - It keeps running across turns, until it is killed, the session is deleted or alforria exits.
 
 # Git and GitHub

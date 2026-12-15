@@ -8,12 +8,14 @@ import { state } from "../../store/store"
 import { Icon } from "../../ui/icons"
 import { GoalRow } from "./goal"
 import { goalNoteLabel, type GoalNote } from "./goal-notes"
+import { ShellRows } from "./shells"
+import { runningShells } from "./shell-text"
 import { firstLine, shortTitle, type Note } from "./subagent-notes"
 
 export function NoteView(props: { note: Note; onOpen: (id: string, beside: boolean) => void }) {
   return (
     <Show
-      when={props.note.kind === "update" && (props.note as Extract<Note, { kind: "update" }>)}
+      when={props.note.kind !== "resume" && (props.note as Exclude<Note, { kind: "resume" }>)}
       fallback={
         <div class="sys-note resume">
           <Icon name="undo" />
@@ -21,13 +23,17 @@ export function NoteView(props: { note: Note; onOpen: (id: string, beside: boole
         </div>
       }
     >
-      {(update) => (
-        <div class="sys-note" classList={{ fault: update().state === "error" }}>
-          <span class={`lamp ${update().state === "error" ? "fault" : "idle"}`} />
-          <span>{update().summary}</span>
-          <button class="link-btn" onClick={() => props.onOpen(update().session, true)}>
-            Open
-          </button>
+      {(note) => (
+        <div class="sys-note" classList={{ fault: note().state === "error" }}>
+          <span class={`lamp ${note().state === "error" ? "fault" : "idle"}`} />
+          <span>{note().summary}</span>
+          <Show when={note().kind === "update" && (note() as Extract<Note, { kind: "update" }>)}>
+            {(update) => (
+              <button class="link-btn" onClick={() => props.onOpen(update().session, true)}>
+                Open
+              </button>
+            )}
+          </Show>
         </div>
       )}
     </Show>
@@ -106,15 +112,16 @@ function rows(parent: string): Row[] {
   )
 }
 
-/** The list above the composer: the goal, who is working on what, and the todo in progress. */
+/** The list above the composer: the goal, who is working on what, what runs in the background, and the todo in progress. */
 export function WorkStatus(props: { sessionID: string; onOpen: (id: string, beside: boolean) => void }) {
   const subagents = createMemo(() => rows(props.sessionID))
+  const shells = createMemo(() => runningShells(state, props.sessionID))
   const todos = () => state.todos[props.sessionID] ?? []
   const open = () => todos().filter((todo) => todo.status !== "completed" && todo.status !== "cancelled")
   const current = () => open().find((todo) => todo.status === "in_progress") ?? open()[0]
   const done = () => todos().filter((todo) => todo.status === "completed").length
   return (
-    <Show when={state.goals[props.sessionID] || subagents().length || current()}>
+    <Show when={state.goals[props.sessionID] || subagents().length || shells().length || current()}>
       <div class="work-status">
         <GoalRow sessionID={props.sessionID} />
         <For each={subagents()}>
@@ -131,6 +138,7 @@ export function WorkStatus(props: { sessionID: string; onOpen: (id: string, besi
             </div>
           )}
         </For>
+        <ShellRows shells={shells()} />
         <Show when={current()}>
           {(todo) => (
             <div class="work-row todo">

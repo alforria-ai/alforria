@@ -31,7 +31,7 @@ export function StatusLine(props: { onKeys: () => void }) {
         {ktok(totals().tokens)} tokens · {money(totals().cost)} across {counts().all} sessions
       </span>
       <span class="spacer" />
-      <button onClick={props.onKeys} aria-label="Keyboard shortcuts">
+      <button onClick={props.onKeys} aria-label="Keys: keyboard shortcuts">
         ? Keys
       </button>
     </footer>

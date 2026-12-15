@@ -13,6 +13,8 @@ import type {
   QuestionRequest,
   Session,
   SessionStatus,
+  Shell,
+  ShellsChanged,
 } from "../api/types"
 import { insertSorted, removeId, type State } from "./state"
 
@@ -29,6 +31,11 @@ export function reduce(s: State, frame: GlobalEvent, replayed = false) {
   if ((ev.type as string) === "goal.changed") {
     const { sessionID, goal } = (ev as unknown as GoalChanged).properties
     return applyGoal(s, sessionID, goal)
+  }
+  if ((ev.type as string) === "shells.changed") {
+    const { sessionID, shells } = (ev as unknown as ShellsChanged).properties
+    s.shells[sessionID] = shells
+    return
   }
   switch (ev.type) {
     case "session.created":
@@ -127,6 +134,13 @@ export function applyGoal(s: State, sessionID: string, goal: Goal | null) {
   else delete s.goals[sessionID]
 }
 
+/** A session's shells as its route lists them: its own and its subagents' together. */
+export function applyShells(s: State, sessionID: string, shells: Shell[]) {
+  for (const id of Object.keys(s.shells))
+    if (id === sessionID || s.sessions[id]?.parentID === sessionID) delete s.shells[id]
+  for (const shell of shells) (s.shells[shell.sessionID] ??= []).push(shell)
+}
+
 function upsertPart(s: State, part: Part) {
   s.part[part.id] = part
   insertSorted((s.parts[part.messageID] ??= []), part.id)
@@ -163,6 +177,7 @@ function dropSessionData(s: State, sessionID: string) {
   delete s.messages[sessionID]
   delete s.todos[sessionID]
   delete s.goals[sessionID]
+  delete s.shells[sessionID]
   delete s.diffs[sessionID]
   delete s.errors[sessionID]
   delete s.loaded[sessionID]
@@ -225,7 +240,9 @@ export function applySnapshot(
   ]
   for (const id of live) if (!sessions[id] && s.sessions[id]) sessions[id] = s.sessions[id]
   // Sessions that left the snapshot take their transcripts and records along.
-  const held = [s.sessions, s.messages, s.todos, s.goals, s.diffs, s.errors, s.loaded].flatMap((m) => Object.keys(m))
+  const held = [s.sessions, s.messages, s.todos, s.goals, s.shells, s.diffs, s.errors, s.loaded].flatMap((m) =>
+    Object.keys(m),
+  )
   for (const id of new Set(held)) if (!sessions[id] && !kept.has(id)) dropSessionData(s, id)
   s.sessions = sessions
   s.status = status

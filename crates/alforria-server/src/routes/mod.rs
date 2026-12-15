@@ -12,6 +12,7 @@ pub mod memory;
 pub mod posture;
 pub mod restriction;
 pub mod review;
+pub mod shells;
 pub mod trigger;
 pub mod ui;
 pub mod v1;
@@ -45,6 +46,7 @@ pub fn build_router(ctx: Arc<ServerContext>) -> Router {
     router = agent_admin::register(router);
     router = workflow::register(router);
     router = goal::register(router);
+    router = shells::register(router);
     router = restriction::register(router);
     router = file_ext::register(router);
     router = attention::register(router);

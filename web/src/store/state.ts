@@ -10,6 +10,7 @@ import type {
   Project,
   QuestionRequest,
   Session,
+  Shell,
   SessionStatus,
   Todo,
 } from "../api/types"
@@ -53,6 +54,8 @@ export interface State {
   todos: Record<string, Todo[]>
   /** sessionID → its goal (`/goal`), kept live by `goal.changed`; absent when none is set. */
   goals: Record<string, Goal>
+  /** sessionID → the background shells its own agent started, kept live by `shells.changed`. */
+  shells: Record<string, Shell[]>
   /** The latest `session.diff` per session (non-empty only after a revert, as in TS). */
   diffs: Record<string, SnapshotFileDiff[]>
   errors: Record<string, SessionError>
@@ -85,6 +88,7 @@ export function emptyState(): State {
     questions: {},
     todos: {},
     goals: {},
+    shells: {},
     diffs: {},
     errors: {},
     loaded: {},

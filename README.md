@@ -88,7 +88,8 @@ The default `copy_mode` is `"last_message"`.
 - **Session engine.** Conversation history, compaction, cost accounting,
   Git-backed snapshots and revert, permissions, and subagent sessions.
 - **Built-in tools.** `bash` (with background processes the agent can read,
-  wait for and kill through `shells`), `read`, `write`, `edit`, `apply_patch`,
+  wait for and kill through `shells`, and is told about when they end; you see
+  and stop them above the composer, or with `/shells` in the terminal), `read`, `write`, `edit`, `apply_patch`,
   `glob`, `grep`, `task`, `webfetch`, `websearch`, `todowrite`, `question`,
   `skill`, and validation fallbacks. MCP servers can add more.
 - **Named LLM adapters.** OpenAI Chat, OpenAI Responses, OpenAI-compatible

@@ -349,6 +349,17 @@ fn user_message_lines(
                 )),
                 None,
             ),
+            super::subagents::Note::Shell { state, summary } => (
+                Line::from(styled(
+                    format!("   ◆ {summary}"),
+                    if state == "error" {
+                        theme.error
+                    } else {
+                        theme.text_muted
+                    },
+                )),
+                None,
+            ),
             super::subagents::Note::Update {
                 session_id,
                 state,

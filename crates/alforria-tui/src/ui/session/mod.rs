@@ -13,6 +13,7 @@ pub mod question;
 #[cfg(test)]
 mod question_tests;
 pub mod render_cache;
+pub mod shells;
 pub mod sidebar;
 pub mod subagent_footer;
 pub mod subagents;
@@ -239,6 +240,7 @@ pub fn render(app: &mut App, frame: &mut ratatui::Frame, theme: &Theme, area: Re
     } else {
         let mut lines = crate::ui::workflows::docked_lines(app, theme, &session_id);
         lines.extend(subagents::docked_lines(app, theme, &session_id));
+        lines.extend(shells::docked_lines(app, theme, &session_id));
         lines.extend(sidebar::docked_todo_lines(app, theme, &session_id));
         lines
     };

@@ -69,6 +69,11 @@ pub struct SyncState {
     pub todo: BTreeMap<String, Vec<TodoInfo>>,
     /// Sessions with a `/goal`, by session id (alforria extension).
     pub goal: BTreeMap<String, crate::transport::api::Goal>,
+    /// Background shells, by the session they were read for (alforria
+    /// extension): its own and its subagents'.
+    pub shells: BTreeMap<String, Vec<crate::transport::api::Shell>>,
+    /// When the open session's shells were last re-read.
+    pub shells_polled_ms: u64,
     /// When the open session's active goal was last re-read.
     pub goal_polled_ms: u64,
     pub message: BTreeMap<String, Vec<V1Message>>,

@@ -962,10 +962,53 @@ async fn run_shell_text(
         .arg(shell)
         .args(plan.positionals())
         .env("ARGUMENTS", &plan.raw)
-        .output()
-        .await
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let Ok(mut child) = process.spawn() else {
+        return String::new();
+    };
+    let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<String>(64);
+    spawn_reader(child.stdout.take(), chunk_tx);
+    // Read and dropped.
+    spawn_reader(child.stderr.take(), tokio::sync::mpsc::channel(1).0);
+    let mut output = String::new();
+    let mut drain: Option<ExitDrain> = None;
+    loop {
+        match next_output(&mut chunk_rx, drain.as_ref(), &mut child).await {
+            Next::Output(Drained::Chunk(chunk)) => output.push_str(&chunk),
+            Next::Output(Drained::Closed | Drained::HeldOpen) => break,
+            Next::Exited => drain = Some(ExitDrain::start()),
+        }
+    }
+    let _ = child.wait().await;
+    output
+}
+
+enum Next {
+    Output(Drained),
+    Exited,
+}
+
+/// The next thing a command does. Once its shell has exited (`drain`), what
+/// it left in the background can hold the pipe open for as long as it
+/// lives, so from there the output is only drained.
+async fn next_output(
+    chunks: &mut tokio::sync::mpsc::Receiver<String>,
+    drain: Option<&ExitDrain>,
+    child: &mut tokio::process::Child,
+) -> Next {
+    if let Some(drain) = drain {
+        return Next::Output(drain.next(chunks).await);
+    }
+    tokio::select! {
+        biased;
+        _ = child.wait() => Next::Exited,
+        chunk = chunks.recv() => Next::Output(match chunk {
+            Some(chunk) => Drained::Chunk(chunk),
+            None => Drained::Closed,
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,20 +1223,10 @@ pub async fn shell_impl(
 
     let mut output = String::new();
     let mut aborted = false;
-    // Set once the shell itself has exited: what it left in the background
-    // can hold the pipe open, so from there the output is only drained.
+    // Set once the shell itself has exited.
     let mut drain: Option<ExitDrain> = None;
 
     loop {
-        let next = async {
-            match &drain {
-                Some(drain) => drain.next(&mut chunk_rx).await,
-                None => match chunk_rx.recv().await {
-                    Some(chunk) => Drained::Chunk(chunk),
-                    None => Drained::Closed,
-                },
-            }
-        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -1201,9 +1234,9 @@ pub async fn shell_impl(
                 kill_process_group(pid, Duration::from_secs(3));
                 break;
             }
-            _ = child.wait(), if drain.is_none() => drain = Some(ExitDrain::start()),
-            drained = next => match drained {
-                Drained::Chunk(chunk) => {
+            next = next_output(&mut chunk_rx, drain.as_ref(), &mut child) => match next {
+                Next::Exited => drain = Some(ExitDrain::start()),
+                Next::Output(Drained::Chunk(chunk)) => {
                     output.push_str(&chunk);
                     let input_map = tool_input(&part);
                     if let V1Part::Tool { state, .. } = &mut part {
@@ -1222,7 +1255,7 @@ pub async fn shell_impl(
                         }
                     }
                 }
-                Drained::Closed | Drained::HeldOpen => break,
+                Next::Output(Drained::Closed | Drained::HeldOpen) => break,
             },
         }
     }
@@ -1450,6 +1483,24 @@ mod substitution_tests {
         )
         .await;
         assert_eq!(out, "[x;y $(z)][`w`]");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_does_not_hold_inline_shell() {
+        use super::expand_command_template;
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            expand_command_template("pid !`sleep 60 & echo $!`", "", "sh", false),
+        )
+        .await
+        .expect("the template expands while the background process lives");
+        let pid: libc::pid_t = out
+            .trim_start_matches("pid ")
+            .trim()
+            .parse()
+            .expect("the background pid");
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     }
 
     /// `server &` keeps the output pipe open for as long as it lives; the

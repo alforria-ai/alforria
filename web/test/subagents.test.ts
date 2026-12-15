@@ -31,6 +31,14 @@ describe("subagent notes", () => {
     ).toEqual({ kind: "resume", error: "<html> bad gateway" })
   })
 
+  test("recognizes a background shell that ended", () => {
+    expect(
+      noteOf(
+        '<shell id="sh_1" state="error">\n<summary>Background command exited with code 2: cat &lt; x</summary>\n<shell_output>\nno\n</shell_output>\n</shell>',
+      ),
+    ).toEqual({ kind: "shell", state: "error", summary: "Background command exited with code 2: cat < x" })
+  })
+
   test("leaves other synthetic text alone", () => {
     expect(noteOf("The following tool was executed by the user")).toBeUndefined()
   })

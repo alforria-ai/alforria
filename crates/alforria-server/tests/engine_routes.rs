@@ -571,3 +571,64 @@ async fn session_create_auto_shares_when_config_auto() {
     let expected = format!("{{\"sessionID\":\"{session_id}\"}}");
     assert_eq!(create.1, expected);
 }
+
+/// `/session/{id}/shells`: what the agent left running, for a person to see
+/// and stop.
+#[cfg(unix)]
+#[tokio::test]
+async fn background_shells_are_listed_read_and_killed() {
+    use alforria_core::tool::shell::{jobs, ShellSpawn, ShellSpawner, TokioSpawner};
+
+    let f = fixture("unused");
+    let session = create_session(&f).await;
+    let id = session["id"].as_str().unwrap();
+    let spawner: Arc<dyn ShellSpawner> = Arc::new(TokioSpawner);
+    let job = jobs::start(
+        &spawner,
+        id,
+        ShellSpawn {
+            shell: "sh".to_string(),
+            command: "echo ready; exec sleep 60".to_string(),
+            cwd: f.directory.clone(),
+            outside_run: false,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let uri = |path: &str| {
+        format!(
+            "/session/{id}/shells{path}?directory={}",
+            urlencode(&f.directory.display().to_string())
+        )
+    };
+    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+
+    let listed = send(&f.router, "GET", &uri(""), "").await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = json(body_string(listed).await);
+    assert_eq!(listed[0]["id"], job.id.as_str());
+    assert_eq!(listed[0]["sessionID"], id);
+    assert_eq!(listed[0]["status"], "running");
+    assert_eq!(listed[0]["command"], "echo ready; exec sleep 60");
+
+    let one = uri(&format!("/{}", job.id));
+    let mut shown = serde_json::Value::Null;
+    for _ in 0..100 {
+        shown = json(body_string(send(&f.router, "GET", &one, "").await).await);
+        if shown["output"] == "ready\n" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(shown["output"], "ready\n");
+    // Looking does not take it from the model.
+    assert_eq!(job.peek(), "ready\n");
+
+    let killed = json(body_string(send(&f.router, "DELETE", &one, "").await).await);
+    assert_eq!(killed["status"], "killed");
+    assert_eq!(job.status().label(), "killed by the user");
+
+    let unknown = send(&f.router, "GET", &uri("/sh_nope"), "").await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+}

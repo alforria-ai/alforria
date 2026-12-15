@@ -133,7 +133,10 @@ On `SIGTERM` or `SIGINT` (ctrl-c elsewhere), `alforria serve` and
    in its own process group, so nothing is orphaned). This includes the
    background shells an agent started with the bash tool's `background`
    option, which otherwise outlive the turn and end when they are killed or
-   their session is deleted;
+   their session is deleted. `GET /session/{id}/shells` lists them (the
+   session's and its subagents'), `GET …/shells/{shellID}` adds the latest
+   output and `DELETE` kills one; a bearer credential needs `admin`. Each
+   start and end is a `shells.changed` event;
 4. close the remaining connections. Event streams never end on their own and
    are not waited for;
 5. checkpoint the SQLite write-ahead log into the database file
@@ -1273,7 +1276,7 @@ set it up and the session it lands in.
 | A restart follow-up (`server.resume: notify` / `continue`) | `Caller::Session` | The interrupted session's own restriction and rules. A trigger's interrupted turn is resumed like any other, once; its run is closed as interrupted and its tick is not fired again. With several servers on the data directory, the one that claims the dead process's marker does this and no other (see "Two servers on one data directory"). |
 | The same fire reaching two servers on one data directory (a tick, a webhook call, a watch, a manual run) | The trigger's caller, above | One unsettled run per trigger across the processes, claimed in the database: one server runs it, the other records it as skipped. Only a run whose owner process is provably gone is closed by another server. |
 | The memory flush before a compaction | No turn: one model request with one tool | The session's own `memory` permission (an `ask` is a refusal), its outside-content mark and its restriction, all recorded on what it writes. |
-| A `/goal` round, a subagent's run, a subagent's result, an auto-resume | `Caller::Session` | The session, as before. |
+| A `/goal` round, a subagent's run, a subagent's result, the end of a background shell, an auto-resume | `Caller::Session` | The session, as before. |
 
 #### A trigger that names a session
 

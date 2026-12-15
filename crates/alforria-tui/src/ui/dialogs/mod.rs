@@ -194,7 +194,9 @@ pub fn open(app: &mut App, kind: PendingDialog) -> Vec<Effect> {
             frame.input = args.clone();
         }
         // Not the kind of thing to do by leaning on Enter.
-        PendingDialog::WorkflowStop { .. } | PendingDialog::WorkflowDelete { .. } => {
+        PendingDialog::WorkflowStop { .. }
+        | PendingDialog::WorkflowDelete { .. }
+        | PendingDialog::Shell { .. } => {
             frame.active = 0;
         }
         PendingDialog::ExportOptions => {
@@ -301,6 +303,9 @@ pub fn options(app: &App, frame: &DialogFrame) -> Vec<primitives::SelectOption> 
         ),
         PendingDialog::WorkspaceSet => system::workspace_set_options(app),
         PendingDialog::Subagent { .. } => sessions::subagent_options(),
+        PendingDialog::Shells { session_id } => {
+            crate::ui::session::shells::options(app, session_id)
+        }
         PendingDialog::ProviderCustomId | PendingDialog::ProviderApiKey { .. } => Vec::new(),
         PendingDialog::Tag | PendingDialog::ConsoleOrg => Vec::new(),
         _ => Vec::new(),
@@ -453,6 +458,7 @@ pub fn handle_key(app: &mut App, key: &crossterm::event::KeyEvent) -> Vec<Effect
         | PendingDialog::SessionDeleteFailed { .. }
         | PendingDialog::WorkflowStop { .. }
         | PendingDialog::WorkflowDelete { .. }
+        | PendingDialog::Shell { .. }
         | PendingDialog::RetryAction { .. } => confirm_key(app, key),
         PendingDialog::Status | PendingDialog::ConsoleOrg | PendingDialog::Tag => {
             if key.code == crossterm::event::KeyCode::Esc || is_ctrl_c(key) {
@@ -990,6 +996,19 @@ fn confirm_key(app: &mut App, key: &crossterm::event::KeyEvent) -> Vec<Effect> {
             }
             Vec::new()
         }
+        PendingDialog::Shell {
+            session_id,
+            shell_id,
+        } => {
+            app.ui.dialogs.stack.pop();
+            if active == 1 && crate::ui::session::shells::is_running(app, &session_id, &shell_id) {
+                return vec![Effect::ShellKill {
+                    session_id,
+                    shell_id,
+                }];
+            }
+            Vec::new()
+        }
         PendingDialog::WorkflowDelete { name } => {
             app.ui.dialogs.stack.pop();
             if active == 1 {
@@ -1219,6 +1238,7 @@ fn is_select_kind(kind: &PendingDialog) -> bool {
             | PendingDialog::WorkflowNew
             | PendingDialog::WorkflowStop { .. }
             | PendingDialog::WorkflowDelete { .. }
+            | PendingDialog::Shell { .. }
             | PendingDialog::ProviderCustomId
             | PendingDialog::ProviderApiKey { .. }
             | PendingDialog::ProviderCustomUrl { .. }
@@ -1601,6 +1621,11 @@ fn submit(app: &mut App, kind: &PendingDialog) -> Vec<Effect> {
         PendingDialog::Mcp => {
             // "Don't close on select, only on escape"
             // (`dialog-mcp.tsx:79-83`).
+        }
+        PendingDialog::Shells { session_id } => {
+            if let Some(shell_id) = option.value {
+                return crate::ui::session::shells::open_one(app, session_id.clone(), shell_id);
+            }
         }
         PendingDialog::SessionList => {
             if let Some(session_id) = option.value {
@@ -2224,6 +2249,20 @@ fn content_lines(app: &App, dialog: &DialogFrame, theme: &Theme) -> Vec<Line<'st
             ));
             lines
         }
+        PendingDialog::Shell {
+            session_id,
+            shell_id,
+        } => {
+            let mut lines =
+                crate::ui::session::shells::dialog_lines(app, theme, session_id, shell_id, width);
+            let running = crate::ui::session::shells::is_running(app, session_id, shell_id);
+            lines.push(if running {
+                buttons(theme, width, &["Close", "Stop"], dialog.active, 1, 0, false)
+            } else {
+                buttons(theme, width, &["Close"], 0, 1, 0, false)
+            });
+            lines
+        }
         PendingDialog::WorkflowDelete { name } => {
             let mut lines = message_lines(
                 theme,
@@ -2515,6 +2554,7 @@ fn select_title(kind: &PendingDialog) -> &'static str {
         PendingDialog::WorkspaceList => "Workspaces",
         PendingDialog::WorkspaceSet => "Warp",
         PendingDialog::Subagent { .. } => "Subagent Actions",
+        PendingDialog::Shells { .. } => "Background shells",
         PendingDialog::Tag => "Autocomplete",
         _ => "Dialog",
     }

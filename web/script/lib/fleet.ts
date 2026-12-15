@@ -264,6 +264,11 @@ export function fleet(busySeconds: number): ProjectDef[] {
                   ],
                 }),
                 call("read", { filePath: "vite.config.ts" }),
+                call("bash", {
+                  command: "echo 'vite dev server on http://localhost:5173'; exec sleep 900",
+                  description: "Start the dev server",
+                  background: true,
+                }),
               ),
               drip(
                 'Vite 7 drops Node 18 and changes the default browser target to `baseline-widely-available`, so `build.target: "esnext"` still works but is no longer needed. ' +

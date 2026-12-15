@@ -24,6 +24,8 @@ pub enum Note {
         state: String,
         summary: String,
     },
+    /// A background shell ended.
+    Shell { state: String, summary: String },
     /// A subagent was resumed automatically after an error.
     Resume { error: String },
 }
@@ -51,6 +53,12 @@ pub fn note_of(text: &str) -> Option<Note> {
         let error = between(text, "stopped with an error: ", "\n\n")?;
         return Some(Note::Resume {
             error: first_line(&error.replace("&lt;", "<")),
+        });
+    }
+    if text.starts_with("<shell id=\"") {
+        return Some(Note::Shell {
+            state: between(text, " state=\"", "\"")?.to_string(),
+            summary: between(text, "<summary>", "</summary>")?.replace("&lt;", "<"),
         });
     }
     if text.starts_with("<task id=\"") {

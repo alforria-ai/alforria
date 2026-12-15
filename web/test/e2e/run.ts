@@ -91,9 +91,13 @@ async function a11y(p: Page) {
   await p.addScriptTag({ content: AXE })
   return p.evaluate(async () => {
     const r = await (
-      window as unknown as { axe: { run(d: Document): Promise<{ violations: { id: string; impact: string }[] }> } }
+      window as unknown as {
+        axe: { run(d: Document): Promise<{ violations: { id: string; impact: string; nodes: { html: string }[] }[] }> }
+      }
     ).axe.run(document)
-    return r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)
+    return r.violations
+      .filter((v) => v.impact === "serious" || v.impact === "critical")
+      .map((v) => `${v.id}: ${v.nodes.map((n) => n.html.slice(0, 160)).join(" ")}`)
   })
 }
 
@@ -190,6 +194,22 @@ try {
       (await p.locator(".col.is-active .msg-user .attach-chip", { hasText: "notes.txt" }).count()) === 1,
       "the attachment is sent and shown in the transcript",
     )
+
+    // What the agent left running: seen, read and stopped by the person.
+    await p.locator(".rail-row", { hasText: "Upgrade the build to Vite 7" }).click()
+    const shell = p.locator(".col.is-active .work-row.shell")
+    await shell.waitFor()
+    check((await shell.textContent())?.includes("sleep 900"), "a background shell shows above the composer")
+    await shell.locator(".what").click()
+    const output = p.locator(".col.is-active .shell-output")
+    await output.filter({ hasText: "vite dev server on" }).waitFor({ timeout: 5000 })
+    check(true, "pressing it shows its output")
+    if (process.env.E2E_SHOTS) await p.screenshot({ path: join(process.env.E2E_SHOTS, "shell.png") })
+    const shellA11y = await a11y(p)
+    check(!shellA11y.length, `a background shell has no serious a11y violations ${shellA11y.join(" ")}`)
+    await shell.locator(".link-btn").click()
+    await shell.waitFor({ state: "detached", timeout: 8000 })
+    check(true, "stopping it takes it away")
 
     // Subagent opens beside its parent.
     await p.locator(".rail-row", { hasText: "Consolidate color tokens" }).click()
