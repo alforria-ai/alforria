@@ -536,6 +536,25 @@ impl MessageStore {
         })
     }
 
+    /// The newest user message's metadata, without hydrating its parts.
+    pub(crate) fn latest_user(&self, session_id: &str) -> Result<Option<V1Message>, SessionError> {
+        let rows = self.storage.with_connection(|conn| {
+            query_messages(
+                conn,
+                &format!(
+                    "SELECT {COLUMNS_WITHOUT_DIFFS} FROM message
+                     WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'
+                     ORDER BY time_created DESC, id DESC LIMIT 1"
+                ),
+                [session_id],
+            )
+        })?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(info_from_row(row)?))
+    }
+
     /// The newest message, if the session has any.
     pub fn newest(&self, session_id: &str) -> Result<Option<WithParts>, SessionError> {
         match self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, 1, None) {

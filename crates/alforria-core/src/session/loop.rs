@@ -366,11 +366,31 @@ pub async fn run_loop(
         let complete = window.complete;
         let msgs = window.messages;
         let latest = latest(&msgs);
-        let last_user = latest.user.clone().ok_or_else(|| {
-            LoopError::Unknown(
-                "No user message found in stream. This should never happen.".to_string(),
-            )
-        })?;
+        let last_user = match latest.user.clone() {
+            Some(user) => user,
+            None if !complete => {
+                if compactions >= MAX_COMPACTIONS_WITHOUT_PROGRESS {
+                    fail_context_overflow(deps, session_id)?;
+                    break last_assistant(deps, session_id).await;
+                }
+                let Some(source) = deps.messages.latest_user(session_id)? else {
+                    return Err(LoopError::Unknown(
+                        "No user message found in stream. This should never happen.".to_string(),
+                    ));
+                };
+                compactions += 1;
+                tracing::info!("history exceeds the window, compacting first");
+                deps.compaction
+                    .create(compaction_create(session_id, &source, true, None))
+                    .await?;
+                continue;
+            }
+            None => {
+                return Err(LoopError::Unknown(
+                    "No user message found in stream. This should never happen.".to_string(),
+                ))
+            }
+        };
         let last_user_id = crate::session::message::message_id(&last_user).to_string();
 
         // Some providers return "stop" even when the assistant message

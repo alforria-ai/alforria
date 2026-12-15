@@ -475,6 +475,153 @@ mod tests {
             .collect()
     }
 
+    fn write_open_long_turn(
+        storage: &Storage,
+        session_id: &str,
+        steps: usize,
+        output: usize,
+    ) -> String {
+        let user_id = format!("msg_{:026}", 0);
+        storage
+            .with_connection(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                {
+                    let mut message = tx.prepare(
+                        "INSERT INTO message (id, session_id, time_created, time_updated, data)
+                         VALUES (?1, ?2, ?3, ?3, ?4)",
+                    )?;
+                    let mut part = tx.prepare(
+                        "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+                         VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                    )?;
+                    let user = user_message(session_id, &user_id, 1.0);
+                    message.execute(rusqlite::params![
+                        user_id,
+                        session_id,
+                        1i64,
+                        row_data(&user, &["id", "sessionID"])
+                    ])?;
+                    let text = text_part(session_id, &user_id, &format!("prt_{:026}", 0), "go");
+                    part.execute(rusqlite::params![
+                        format!("prt_{:026}", 0),
+                        user_id,
+                        session_id,
+                        1i64,
+                        row_data(&text, &["id", "sessionID", "messageID"])
+                    ])?;
+                    for index in 1..=steps {
+                        let id = format!("msg_{:026}", index);
+                        let created = index as i64 + 1;
+                        let info = finished(
+                            assistant_message(
+                                session_id,
+                                &id,
+                                &user_id,
+                                created as u64,
+                                None,
+                                Some("tool-calls".to_string()),
+                            ),
+                            created as u64,
+                        );
+                        let tool = V1Part::Tool {
+                            id: format!("prt_{:026}", index * 4 + 1),
+                            session_id: session_id.to_string(),
+                            message_id: id.clone(),
+                            call_id: format!("call_{index}"),
+                            tool: "read".to_string(),
+                            state: V1ToolState::Completed {
+                                input: json!({ "filePath": format!("src/module_{index}.ts") })
+                                    .as_object()
+                                    .unwrap()
+                                    .clone(),
+                                output: filler(index, output),
+                                title: format!("src/module_{index}.ts"),
+                                metadata: Default::default(),
+                                time: ToolStateCompletedTime {
+                                    start: created as u64,
+                                    end: created as u64,
+                                    compacted: None,
+                                },
+                                attachments: None,
+                            },
+                            metadata: None,
+                        };
+                        let parts = vec![
+                            text_part(
+                                session_id,
+                                &id,
+                                &format!("prt_{:026}", index * 4),
+                                "Reading the module.",
+                            ),
+                            tool,
+                        ];
+                        message.execute(rusqlite::params![
+                            id,
+                            session_id,
+                            created,
+                            row_data(&info, &["id", "sessionID"])
+                        ])?;
+                        for item in &parts {
+                            let part_id = match item {
+                                V1Part::Text { id, .. } | V1Part::Tool { id, .. } => id.clone(),
+                                _ => unreachable!("the generator writes text and tool parts"),
+                            };
+                            part.execute(rusqlite::params![
+                                part_id,
+                                id,
+                                session_id,
+                                created,
+                                row_data(item, &["id", "sessionID", "messageID"])
+                            ])?;
+                        }
+                    }
+                }
+                tx.commit()?;
+                Ok::<_, crate::CoreError>(())
+            })
+            .expect("long turn written");
+        user_id
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_outgrows_the_window_compacts_instead_of_faulting() {
+        let llm = LimitedLlm::new(100_000);
+        let e = engine_with_provider(
+            "long-open-turn",
+            llm.clone(),
+            test_model_with_context(100_000.0, 8_192.0),
+            json!({}),
+        );
+        let session = create_engine_session(&e);
+        e.services
+            .sessions
+            .set_title(&session.id, "long open turn")
+            .unwrap();
+        write_open_long_turn(&e.services.storage, &session.id, 16, 600_000);
+
+        let window = e
+            .services
+            .messages
+            .window(&session.id, crate::session::r#loop::HISTORY_WINDOW_BYTES)
+            .unwrap();
+        assert!(!window.complete);
+        assert!(crate::session::message::latest(&window.messages)
+            .user
+            .is_none());
+
+        let result = tokio::time::timeout(TIMEOUT, e.prompt.loop_(&session.id))
+            .await
+            .expect("the turn ends")
+            .expect("the turn compacts and continues");
+        assert_eq!(text_of(&result), "answer");
+        let requests = llm.requests();
+        assert!(
+            requests.iter().any(|request| request.agent == "compaction"),
+            "{requests:?}"
+        );
+        assert_eq!(llm.rejected(), 0, "{requests:?}");
+    }
+
     /// 60 messages whose 20 tool outputs total 600 KB: far over a 100k
     /// window when sent whole, well under it once a summary request has cut
     /// each output down.
