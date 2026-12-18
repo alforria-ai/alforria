@@ -37,6 +37,11 @@ pub trait PromptFacade: Send + Sync {
     fn cancel_count(&self, _session_id: &str) -> u64 {
         0
     }
+    /// Whether `provider_id`'s requests are never re-sent
+    /// (`session::retry::disabled`), so a session it stopped is not resumed.
+    fn retry_disabled(&self, _provider_id: &str) -> bool {
+        false
+    }
     /// `resolvePromptParts` (prompt.ts:157-191), for a prompt the model
     /// wrote for `agent`'s turn in `session_id`: a mentioned file is
     /// attached only if it is inside the project and the session's policy
@@ -537,11 +542,13 @@ impl ProductionTaskOps {
         let mut is_recoverable = false;
         if let V1Message::Assistant {
             error: Some(message_error),
+            provider_id,
             ..
         } = &result.info
         {
             error = Some(error_text(message_error));
-            is_recoverable = crate::session::retry::resumable(message_error);
+            is_recoverable = crate::session::retry::resumable(message_error)
+                && !facade.retry_disabled(provider_id.as_str());
         }
         if error.is_none() {
             if let Some(failed) = result.parts.iter().rev().find_map(|part| match part {
