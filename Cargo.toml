@@ -51,6 +51,7 @@ grep-matcher = "0.1"
 grep-searcher = "0.1"
 base64 = "0.22"
 flate2 = "1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 zstd = "0.13"
 tar = "0.4"
 tokio-util = "0.7"

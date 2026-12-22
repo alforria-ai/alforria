@@ -688,6 +688,7 @@ pub async fn messages(
             return Ok(bad_request_empty());
         }
     }
+    let compact = matches!(query_param(uri.query(), "compact").as_deref(), Some(v) if v == "1" || v == "true");
     require_session(&location, &session_id)?;
     match limit {
         None | Some(0) => {
@@ -696,22 +697,36 @@ pub async fn messages(
             // of being built in memory first. Clients that can should pass
             // `limit` and page with `before`.
             let store = location.services.messages.clone();
-            let first = store
-                .page_after_with_diffs(&session_id, None, MESSAGE_STREAM_PAGE)
-                .map_err(session_error)?;
+            let first = if compact {
+                store
+                    .page_after_with_diffs_compact(&session_id, None, MESSAGE_STREAM_PAGE)
+                    .map_err(session_error)?
+            } else {
+                store
+                    .page_after_with_diffs(&session_id, None, MESSAGE_STREAM_PAGE)
+                    .map_err(session_error)?
+            };
             if first.len() < MESSAGE_STREAM_PAGE {
                 return Ok(json_ok(
                     first.iter().map(with_parts_json).collect::<Vec<_>>(),
                 ));
             }
-            Ok(stream_messages(store, session_id, first))
+            Ok(stream_messages(store, session_id, first, compact))
         }
         Some(limit) => {
-            let page = location
-                .services
-                .messages
-                .page(&session_id, limit, before.as_deref())
-                .map_err(session_error)?;
+            let page = if compact {
+                location
+                    .services
+                    .messages
+                    .page_compact(&session_id, limit, before.as_deref())
+                    .map_err(session_error)?
+            } else {
+                location
+                    .services
+                    .messages
+                    .page(&session_id, limit, before.as_deref())
+                    .map_err(session_error)?
+            };
             match page.cursor {
                 Some(cursor) => Ok(Response::builder()
                     .status(StatusCode::OK)
@@ -749,6 +764,7 @@ fn stream_messages(
     store: session::MessageStore,
     session_id: String,
     first: Vec<session::WithParts>,
+    compact: bool,
 ) -> Response {
     struct State {
         store: session::MessageStore,
@@ -756,6 +772,7 @@ fn stream_messages(
         page: Option<Vec<session::WithParts>>,
         started: bool,
         closed: bool,
+        compact: bool,
     }
     let state = State {
         store,
@@ -763,6 +780,7 @@ fn stream_messages(
         page: Some(first),
         started: false,
         closed: false,
+        compact,
     };
     let stream = futures::stream::unfold(state, |mut state| async move {
         if state.closed {
@@ -786,11 +804,20 @@ fn stream_messages(
                 id: session::message::message_id(&last.info).to_string(),
                 time: session::message::message_time_created(&last.info),
             };
-            match state.store.page_after_with_diffs(
-                &state.session_id,
-                Some(&after),
-                MESSAGE_STREAM_PAGE,
-            ) {
+            let next = if state.compact {
+                state.store.page_after_with_diffs_compact(
+                    &state.session_id,
+                    Some(&after),
+                    MESSAGE_STREAM_PAGE,
+                )
+            } else {
+                state.store.page_after_with_diffs(
+                    &state.session_id,
+                    Some(&after),
+                    MESSAGE_STREAM_PAGE,
+                )
+            };
+            match next {
                 Ok(next) if !next.is_empty() => state.page = Some(next),
                 Ok(_) => {}
                 // The status line is long gone: cut the body short so the

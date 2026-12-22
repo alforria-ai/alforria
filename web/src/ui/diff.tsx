@@ -1,7 +1,7 @@
 // Unified-diff rendering for approvals, tool previews and the Changes view.
 // In slips, long lines soft-wrap with a hanging indent and break only at token
 // boundaries, so a wrapped line never invents code (DESIGN.md: Mid-Token Wrap).
-import { For, type JSX } from "solid-js"
+import { createMemo, For, type JSX } from "solid-js"
 
 export type DiffRow = { kind: "hunk"; text: string } | { kind: "add" | "del" | "ctx"; line: number; text: string }
 
@@ -75,8 +75,10 @@ export function Diff(props: {
   /** Lines carrying a comment: their number stays lit. */
   marked?: (r: LineRow) => boolean
 }) {
+  const lines = createMemo(() => props.rows.length)
+  const hunks = createMemo(() => props.rows.filter((r) => r.kind === "hunk").length)
   return (
-    <div class="diff">
+    <div class="diff" style={{ "--diff-lines": String(lines()), "--diff-hunks": String(hunks()) }}>
       <For each={props.rows}>
         {(r) =>
           r.kind === "hunk" ? (

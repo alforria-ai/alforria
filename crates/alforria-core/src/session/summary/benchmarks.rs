@@ -163,6 +163,7 @@ async fn measure_completed_step(runtime: &str) {
                     permission: Arc::new(AllowAll),
                     summary: summary.clone(),
                     clock: h.services.clock(),
+                    images: Arc::new(crate::session::prompt_input::NoResize),
                 },
                 ProcessorInput {
                     assistant_message: assistant,

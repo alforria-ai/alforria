@@ -196,6 +196,7 @@ pub struct ProcessorDeps {
     pub permission: Arc<dyn AskPermission>,
     pub summary: Arc<dyn SummarySummarize>,
     pub clock: Arc<dyn Clock>,
+    pub images: Arc<dyn crate::session::prompt_input::ImageNormalizer>,
 }
 
 // -------------------------------------------------------------------------
@@ -843,9 +844,59 @@ impl Handle {
     pub async fn complete_tool_call(
         &self,
         tool_call_id: &str,
-        output: ToolCallOutput,
+        mut output: ToolCallOutput,
     ) -> Result<(), SessionError> {
         let inner = &self.inner;
+        if let Some(attachments) = output.attachments.take() {
+            let mut normalized = Vec::with_capacity(attachments.len());
+            let mut omitted = 0usize;
+            for mut attachment in attachments {
+                let image = match &attachment {
+                    V1FilePart::File {
+                        mime,
+                        filename,
+                        url,
+                        ..
+                    } if mime.starts_with("image/") => Some((
+                        filename.clone().unwrap_or_else(|| "image".to_string()),
+                        mime.clone(),
+                        url.clone(),
+                    )),
+                    _ => None,
+                };
+                let Some((resource, mime, url)) = image else {
+                    normalized.push(attachment);
+                    continue;
+                };
+                match inner.deps.images.normalize_url(resource, mime, url).await {
+                    Ok((mime, url)) => {
+                        let V1FilePart::File {
+                            mime: slot,
+                            url: slot_url,
+                            ..
+                        } = &mut attachment;
+                        *slot = mime;
+                        *slot_url = url;
+                        normalized.push(attachment);
+                    }
+                    Err(crate::session::prompt_input::ImageError::ResizerUnavailable) => {
+                        normalized.push(attachment);
+                    }
+                    Err(crate::session::prompt_input::ImageError::Invalid(_)) => omitted += 1,
+                }
+            }
+            if omitted > 0 {
+                output.output.push_str(&format!(
+                    "\n\n[{omitted} image{} omitted: could not be resized below the image size limit.]",
+                    if omitted == 1 { "" } else { "s" }
+                ));
+            }
+            output.attachments = if normalized.is_empty() {
+                None
+            } else {
+                Some(normalized)
+            };
+        }
         let mut ctx = self.lock_ctx();
         let Some((call, part)) = read_tool_call(&mut ctx, inner, tool_call_id)? else {
             return Ok(());
@@ -1470,8 +1521,6 @@ impl Handle {
             return Ok(());
         }
         let output = tool_result_output(name, result);
-        // No image service in M5: attachments pass through unchanged
-        // (documented divergence).
         self.complete_tool_call(
             id,
             ToolCallOutput {

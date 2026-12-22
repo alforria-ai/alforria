@@ -196,10 +196,39 @@ pub enum ImageError {
 
 /// The `Image.Service` seam (image normalize).
 pub trait ImageNormalizer: Send + Sync {
+    fn normalize_url<'a>(
+        &'a self,
+        resource: String,
+        mime: String,
+        url: String,
+    ) -> crate::tool::def::BoxFuture<'a, Result<(String, String), ImageError>>;
+
     fn normalize<'a>(
         &'a self,
-        part: V1Part,
-    ) -> crate::tool::def::BoxFuture<'a, Result<V1Part, ImageError>>;
+        mut part: V1Part,
+    ) -> crate::tool::def::BoxFuture<'a, Result<V1Part, ImageError>> {
+        Box::pin(async move {
+            let (resource, mime, url) = match &part {
+                V1Part::File {
+                    filename,
+                    mime,
+                    url,
+                    ..
+                } if mime.starts_with("image/") => (
+                    filename.clone().unwrap_or_else(|| "image".to_string()),
+                    mime.clone(),
+                    url.clone(),
+                ),
+                _ => return Ok(part),
+            };
+            let (new_mime, new_url) = self.normalize_url(resource, mime, url).await?;
+            if let V1Part::File { mime, url, .. } = &mut part {
+                *mime = new_mime;
+                *url = new_url;
+            }
+            Ok(part)
+        })
+    }
 }
 
 /// The M5 default image seam: the resizer is unavailable, so every
@@ -208,11 +237,13 @@ pub trait ImageNormalizer: Send + Sync {
 pub struct NoResize;
 
 impl ImageNormalizer for NoResize {
-    fn normalize<'a>(
+    fn normalize_url<'a>(
         &'a self,
-        _part: V1Part,
-    ) -> crate::tool::def::BoxFuture<'a, Result<V1Part, ImageError>> {
-        Box::pin(async move { Err(ImageError::ResizerUnavailable) })
+        _resource: String,
+        _mime: String,
+        _url: String,
+    ) -> crate::tool::def::BoxFuture<'a, Result<(String, String), ImageError>> {
+        Box::pin(async { Err(ImageError::ResizerUnavailable) })
     }
 }
 

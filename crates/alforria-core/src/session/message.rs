@@ -244,7 +244,7 @@ impl MessageStore {
         limit: usize,
         before: Option<&str>,
     ) -> Result<MessagePage, SessionError> {
-        self.page_of(ALL_COLUMNS, session_id, limit, before)
+        self.page_of(ALL_COLUMNS, session_id, limit, before, false)
     }
 
     /// [`Self::page`] with every `summary.diffs` empty.
@@ -254,7 +254,18 @@ impl MessageStore {
         limit: usize,
         before: Option<&str>,
     ) -> Result<MessagePage, SessionError> {
-        self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, limit, before)
+        self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, limit, before, false)
+    }
+
+    /// [`Self::page`] without tool image/PDF attachments (`state.attachments`):
+    /// the data URLs are stripped in SQLite before they ever reach Rust.
+    pub fn page_compact(
+        &self,
+        session_id: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<MessagePage, SessionError> {
+        self.page_of(ALL_COLUMNS, session_id, limit, before, true)
     }
 
     fn page_of(
@@ -263,6 +274,7 @@ impl MessageStore {
         session_id: &str,
         limit: usize,
         before: Option<&str>,
+        omit_attachments: bool,
     ) -> Result<MessagePage, SessionError> {
         let before = match before {
             Some(encoded) => Some(cursor::decode(encoded)?),
@@ -288,7 +300,7 @@ impl MessageStore {
         if more {
             rows.truncate(limit);
         }
-        let items = self.hydrate(&rows)?;
+        let items = self.hydrate_parts(&rows, false, omit_attachments)?;
         let items = items.into_iter().rev().collect();
         let cursor = if more {
             rows.last()
@@ -339,14 +351,11 @@ impl MessageStore {
 
     /// `hydrate` (message-v2.ts:98-122): batch part lookup per message,
     /// ordered by (message_id, id).
-    fn hydrate(&self, rows: &[Message]) -> Result<Vec<WithParts>, CoreError> {
-        self.hydrate_parts(rows, false)
-    }
-
     fn hydrate_parts(
         &self,
         rows: &[Message],
         snapshots_only: bool,
+        omit_attachments: bool,
     ) -> Result<Vec<WithParts>, CoreError> {
         self.storage.count_message_rows(rows.len());
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
@@ -358,8 +367,15 @@ impl MessageStore {
             } else {
                 ""
             };
+            let columns = if omit_attachments {
+                "id, message_id, session_id, time_created, time_updated, \
+                 CASE WHEN instr(data, '\"attachments\"') > 0 \
+                      THEN json_remove(data, '$.state.attachments') ELSE data END AS data"
+            } else {
+                "*"
+            };
             let sql = format!(
-                "SELECT * FROM part WHERE message_id IN ({placeholders}){filter} ORDER BY message_id, id"
+                "SELECT {columns} FROM part WHERE message_id IN ({placeholders}){filter} ORDER BY message_id, id"
             );
             let part_rows = self.storage.with_connection(|conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -413,7 +429,7 @@ impl MessageStore {
                 )));
             }
         }
-        Ok(self.hydrate_parts(&rows, true)?)
+        Ok(self.hydrate_parts(&rows, true, false)?)
     }
 
     /// `MessageV2.stream` (message-v2.ts:469-490): page-until-exhausted in
@@ -470,7 +486,7 @@ impl MessageStore {
         let mut result = Vec::new();
         let mut before: Option<String> = None;
         loop {
-            let page = match self.page_of(columns, session_id, size, before.as_deref()) {
+            let page = match self.page_of(columns, session_id, size, before.as_deref(), false) {
                 Ok(page) => page,
                 // TS: catchIf(NotFoundError, () => empty page)
                 Err(SessionError::NotFound(_)) => return Ok(Vec::new()),
@@ -504,12 +520,17 @@ impl MessageStore {
         let mut bytes = 0usize;
         let mut complete = true;
         'pages: loop {
-            let page =
-                match self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, size, before.as_deref()) {
-                    Ok(page) => page,
-                    Err(SessionError::NotFound(_)) => break,
-                    Err(err) => return Err(err),
-                };
+            let page = match self.page_of(
+                COLUMNS_WITHOUT_DIFFS,
+                session_id,
+                size,
+                before.as_deref(),
+                false,
+            ) {
+                Ok(page) => page,
+                Err(SessionError::NotFound(_)) => break,
+                Err(err) => return Err(err),
+            };
             if page.items.is_empty() {
                 break;
             }
@@ -557,7 +578,7 @@ impl MessageStore {
 
     /// The newest message, if the session has any.
     pub fn newest(&self, session_id: &str) -> Result<Option<WithParts>, SessionError> {
-        match self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, 1, None) {
+        match self.page_of(COLUMNS_WITHOUT_DIFFS, session_id, 1, None, false) {
             Ok(page) => Ok(page.items.into_iter().next()),
             Err(SessionError::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
@@ -676,7 +697,14 @@ impl MessageStore {
         inclusive: bool,
         limit: usize,
     ) -> Result<Vec<WithParts>, SessionError> {
-        self.page_after_of(COLUMNS_WITHOUT_DIFFS, session_id, after, inclusive, limit)
+        self.page_after_of(
+            COLUMNS_WITHOUT_DIFFS,
+            session_id,
+            after,
+            inclusive,
+            limit,
+            false,
+        )
     }
 
     /// [`Self::page_after`] with `summary.diffs` as stored.
@@ -686,7 +714,17 @@ impl MessageStore {
         after: Option<&Cursor>,
         limit: usize,
     ) -> Result<Vec<WithParts>, SessionError> {
-        self.page_after_of(ALL_COLUMNS, session_id, after, false, limit)
+        self.page_after_of(ALL_COLUMNS, session_id, after, false, limit, false)
+    }
+
+    /// [`Self::page_after_with_diffs`] without tool attachments.
+    pub fn page_after_with_diffs_compact(
+        &self,
+        session_id: &str,
+        after: Option<&Cursor>,
+        limit: usize,
+    ) -> Result<Vec<WithParts>, SessionError> {
+        self.page_after_of(ALL_COLUMNS, session_id, after, false, limit, true)
     }
 
     fn page_after_of(
@@ -696,6 +734,7 @@ impl MessageStore {
         after: Option<&Cursor>,
         inclusive: bool,
         limit: usize,
+        omit_attachments: bool,
     ) -> Result<Vec<WithParts>, SessionError> {
         let sql = if after.is_some() {
             let id = if inclusive { ">=" } else { ">" };
@@ -714,7 +753,7 @@ impl MessageStore {
                 rusqlite::params![session_id, time, id, limit as i64],
             )
         })?;
-        Ok(self.hydrate(&rows)?)
+        Ok(self.hydrate_parts(&rows, false, omit_attachments)?)
     }
 
     /// Where the newest completed compaction left the history: its summary
@@ -1380,6 +1419,73 @@ mod tests {
                     .is_err());
             }
         }
+    }
+
+    #[test]
+    fn compact_page_strips_tool_attachments() {
+        use crate::session::test_support::{create_session, harness};
+        use alforria_schema::session_v1::{ToolStateCompletedTime, V1FilePart, V1ToolState};
+        let h = harness("compact-page", vec![]);
+        let session = create_session(&h.services.sessions, &h.worktree);
+        h.services
+            .sessions
+            .update_message(&user_message("msg_u", &session.id, 1.0))
+            .unwrap();
+        let part = V1Part::Tool {
+            id: "prt_tool".to_string(),
+            session_id: session.id.clone(),
+            message_id: "msg_u".to_string(),
+            call_id: "call_1".to_string(),
+            tool: "read".to_string(),
+            state: V1ToolState::Completed {
+                input: Default::default(),
+                output: "Image read successfully".to_string(),
+                title: "read".to_string(),
+                metadata: Default::default(),
+                time: ToolStateCompletedTime {
+                    start: 1,
+                    end: 2,
+                    compacted: None,
+                },
+                attachments: Some(vec![V1FilePart::File {
+                    id: "prt_file".to_string(),
+                    session_id: session.id.clone(),
+                    message_id: "msg_u".to_string(),
+                    mime: "image/png".to_string(),
+                    filename: Some("shot.png".to_string()),
+                    url: "data:image/png;base64,AAAA".to_string(),
+                    source: None,
+                }]),
+            },
+            metadata: None,
+        };
+        h.services.sessions.update_part(&part).unwrap();
+        let full = h.services.messages.page(&session.id, 10, None).unwrap();
+        assert!(matches!(
+            &full.items[0].parts[0],
+            V1Part::Tool {
+                state: V1ToolState::Completed {
+                    attachments: Some(_),
+                    ..
+                },
+                ..
+            }
+        ));
+        let compact = h
+            .services
+            .messages
+            .page_compact(&session.id, 10, None)
+            .unwrap();
+        assert!(matches!(
+            &compact.items[0].parts[0],
+            V1Part::Tool {
+                state: V1ToolState::Completed {
+                    attachments: None,
+                    ..
+                },
+                ..
+            }
+        ));
     }
 
     #[test]

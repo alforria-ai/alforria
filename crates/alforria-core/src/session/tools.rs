@@ -939,6 +939,7 @@ mod mcp_tests {
                 permission: Arc::new(crate::session::test_support::AllowAll),
                 summary: Arc::new(NoSummary),
                 clock: Arc::new(crate::session::test_support::FixedClock),
+                images: Arc::new(crate::session::prompt_input::NoResize),
             },
             ProcessorInput {
                 assistant_message: assistant,

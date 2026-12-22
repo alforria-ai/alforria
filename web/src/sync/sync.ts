@@ -342,7 +342,7 @@ export function onFrame(frame: Parameters<typeof enqueue>[0]) {
 let stop: (() => void) | undefined
 export function startSync() {
   stop?.()
-  stop = connectEvents(apiUrl("/global/event"), {
+  stop = connectEvents(apiUrl("/global/event", { compact: 1 }), {
     onFrame,
     onOpen: () => void resyncWithRetry(),
     onState: (s, attempt, retryAt) => setConn({ state: s, attempt, retryAt }),

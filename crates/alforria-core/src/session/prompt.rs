@@ -677,6 +677,7 @@ fn loop_deps(deps: &SessionPromptDeps) -> LoopDeps {
         systems: deps.systems.clone(),
         registry: deps.registry.clone(),
         permission: deps.services.permission.clone(),
+        images: deps.images.clone(),
         prompt_ops: deps.prompt_ops.clone(),
         config: deps.config.clone(),
         clock: deps.clock.clone(),

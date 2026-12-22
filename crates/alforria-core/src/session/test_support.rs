@@ -941,6 +941,7 @@ fn engine_build_with(
                     None => DispatchLlm::new(compaction_script),
                 },
                 permission: services.permission.clone(),
+                images: Arc::new(crate::session::prompt_input::NoResize),
                 summary: summary.clone(),
                 models: models.clone(),
                 config: config.clone(),

@@ -307,6 +307,7 @@ pub struct LoopDeps {
     pub systems: Arc<dyn SystemPrompts>,
     pub registry: ToolRegistry,
     pub permission: Arc<dyn AskPermission>,
+    pub images: Arc<dyn crate::session::prompt_input::ImageNormalizer>,
     pub prompt_ops: Arc<dyn TaskOps>,
     pub config: Arc<crate::config::schema::Config>,
     pub clock: Arc<dyn Clock>,
@@ -643,6 +644,7 @@ pub async fn run_loop(
                 permission: deps.permission.clone(),
                 summary: deps.summary.clone(),
                 clock: deps.clock.clone(),
+                images: deps.images.clone(),
             },
             ProcessorInput {
                 assistant_message: assistant.clone(),
@@ -2155,6 +2157,7 @@ mod tests {
             systems: Arc::new(NoSystemPrompts),
             registry,
             permission: Arc::new(AllowAll),
+            images: Arc::new(crate::session::prompt_input::NoResize),
             prompt_ops: Arc::new(NoTaskOps),
             config: Arc::new(
                 serde_json::from_value(serde_json::json!({}))
@@ -2848,6 +2851,7 @@ mod tests {
             permission,
             summary: Arc::new(crate::session::processor::NoSummary),
             clock: Arc::new(FixedClock),
+            images: Arc::new(crate::session::prompt_input::NoResize),
         };
         let handle = Processor::create(
             deps,

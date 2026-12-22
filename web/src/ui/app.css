@@ -2066,6 +2066,10 @@ button.tool-row:hover {
   font: 400 12px/1.6 var(--f-mono);
   overflow-x: auto;
   background: var(--plate);
+  /* Skip layout/paint for diffs scrolled out of view; the row count gives
+     their height so the transcript's scroll height stays right. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(var(--diff-lines, 0) * 1.6em + var(--diff-hunks, 0) * 4px);
 }
 .diff .ln {
   display: grid;
@@ -2102,6 +2106,7 @@ button.tool-row:hover {
 }
 .slip .diff {
   overflow-x: hidden;
+  content-visibility: visible;
 }
 .diff .ln .src {
   padding-left: calc(var(--ind, 0) * 1ch);

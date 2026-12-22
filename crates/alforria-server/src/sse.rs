@@ -287,6 +287,25 @@ fn v1_event_matches(event: &GlobalEvent, directory: &str, workspace_id: &Option<
     }
 }
 
+/// Remove tool-state image/PDF data URLs from a global event's properties.
+fn strip_tool_attachments(event: &mut GlobalEvent) {
+    fn strip(data: &mut serde_json::Value) {
+        if let Some(part) = data.get_mut("part") {
+            if let Some(state) = part.get_mut("state") {
+                if let Some(state) = state.as_object_mut() {
+                    state.remove("attachments");
+                }
+            }
+        }
+    }
+    match &mut event.payload {
+        GlobalPayload::Event { properties, .. } | GlobalPayload::Injected { properties, .. } => {
+            strip(properties)
+        }
+        GlobalPayload::Sync { sync_event, .. } => strip(&mut sync_event.data),
+    }
+}
+
 /// The `/event` disposal terminator (handlers/event.ts:42-62): a
 /// `server.instance.disposed` global event for this directory ends the
 /// stream after being framed.
@@ -397,7 +416,11 @@ pub async fn v1_event(
 // ------------------------------------------------------ v1 /global/event
 
 /// `GET /global/event` (handlers/global.ts:25-58).
-pub async fn global_event(State(ctx): State<Arc<ServerContext>>) -> Response {
+pub async fn global_event(State(ctx): State<Arc<ServerContext>>, uri: axum::http::Uri) -> Response {
+    let compact = matches!(
+        query_param(uri.query(), "compact").as_deref(),
+        Some(v) if v == "1" || v == "true"
+    );
     let mut events = ctx.global_bus.subscribe();
     let interval = ctx.heartbeat.v1;
 
@@ -426,7 +449,10 @@ pub async fn global_event(State(ctx): State<Arc<ServerContext>>) -> Response {
         loop {
             tokio::select! {
                 received = events.recv() => match received {
-                    Ok(event) => {
+                    Ok(mut event) => {
+                        if compact {
+                            strip_tool_attachments(&mut event);
+                        }
                         let frame = sse_frame(&serde_json::to_string(&event).unwrap());
                         if tx.send(frame.into()).await.is_err() {
                             return;

@@ -1530,6 +1530,9 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
             snapshot: snapshot.clone(),
             llm: llm.clone(),
             permission: services.permission.clone(),
+            images: Arc::new(alforria_core::session::image::ImageResizer::from_config(
+                &input.config,
+            )),
             summary: summary.clone(),
             models: models.clone(),
             config: input.config.clone(),
@@ -1588,7 +1591,9 @@ pub fn build_engine(input: &EngineInput) -> Result<Arc<ProductionEngine>, Server
         mcp_tools: Some(Arc::new(EngineMcp(mcp_service.clone()))),
         truncate,
         lsp: lsp.clone(),
-        images: Arc::new(alforria_core::session::prompt_input::NoResize),
+        images: Arc::new(alforria_core::session::image::ImageResizer::from_config(
+            &input.config,
+        )),
         data_dir: input.paths.data.clone(),
         project_id: None,
         client: client_env(),

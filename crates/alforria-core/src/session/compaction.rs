@@ -505,6 +505,7 @@ pub struct CompactionDeps {
     pub snapshot: Arc<dyn Snapshot>,
     pub llm: Arc<dyn LlmStream>,
     pub permission: Arc<dyn AskPermission>,
+    pub images: Arc<dyn crate::session::prompt_input::ImageNormalizer>,
     pub summary: Arc<dyn SummarySummarize>,
     pub models: Arc<dyn ModelSource>,
     pub config: Arc<Config>,
@@ -1045,6 +1046,7 @@ impl SessionCompaction {
                     permission: self.deps.permission.clone(),
                     summary: self.deps.summary.clone(),
                     clock: self.deps.clock.clone(),
+                    images: self.deps.images.clone(),
                 },
                 ProcessorInput {
                     assistant_message: msg.clone(),
@@ -2023,6 +2025,7 @@ mod tests {
             snapshot: h.snapshot.clone(),
             llm: h.llm.clone(),
             permission: Arc::new(crate::session::test_support::AllowAll),
+            images: Arc::new(crate::session::prompt_input::NoResize),
             summary,
             models: Arc::new(static_models()),
             config: Arc::new(h.config.clone()),

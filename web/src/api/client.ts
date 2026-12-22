@@ -268,10 +268,12 @@ export const api = {
   removeWorktree: (directory: string, worktree: string) =>
     request<boolean>("DELETE", "/experimental/worktree", { directory, body: { directory: worktree } }),
   messages: (id: string, opts: { limit?: number; before?: string } = {}) =>
-    request<MessageWithParts[]>("GET", `/session/${id}/message`, { query: opts }),
+    request<MessageWithParts[]>("GET", `/session/${id}/message`, { query: { ...opts, compact: 1 } }),
   /** The newest `limit` messages before `before` (oldest first); `next` reads the page before, absent at the start. */
   messagePage: async (id: string, opts: { limit: number; before?: string }) => {
-    const { body, headers } = await send<MessageWithParts[]>("GET", `/session/${id}/message`, { query: opts })
+    const { body, headers } = await send<MessageWithParts[]>("GET", `/session/${id}/message`, {
+      query: { ...opts, compact: 1 },
+    })
     // A 200 with a malformed body (empty, wrong shape) must fail loudly here,
     // not as a TypeError deep in the store's reduce ("Symbol.iterator of undefined").
     if (!Array.isArray(body)) throw new ApiError(200, body, `GET /session/${id}/message → 200 with a malformed body`)

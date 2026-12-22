@@ -12,6 +12,7 @@ pub mod event_definitions;
 pub mod from_error;
 pub mod goal;
 pub mod ids;
+pub mod image;
 pub mod import;
 pub mod instruction;
 pub mod llm;
