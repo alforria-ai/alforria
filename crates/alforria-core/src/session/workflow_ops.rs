@@ -122,11 +122,13 @@ impl ProductionWorkflowOps {
         let mut recoverable = false;
         if let V1Message::Assistant {
             error: Some(message_error),
+            provider_id,
             ..
         } = &result.info
         {
             error = Some(error_text(message_error));
-            recoverable = crate::session::retry::resumable(message_error);
+            recoverable = crate::session::retry::resumable(message_error)
+                && !facade.retry_disabled(provider_id.as_str());
         }
         if error.is_none() {
             if let Some(failed) = result.parts.iter().rev().find_map(|part| match part {

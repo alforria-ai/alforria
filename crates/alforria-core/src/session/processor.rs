@@ -970,12 +970,17 @@ impl Handle {
         }
 
         let policy = RetryPolicy::new(&inner.model.provider_id);
+        let no_retry =
+            crate::session::retry::disabled(&inner.deps.config, &inner.model.provider_id);
         let mut attempt: u64 = 1;
         let outcome = loop {
             match self.run_attempt(stream_input.clone(), &cancel).await {
                 RunOutcome::Done => break Ok(()),
                 RunOutcome::Cancelled => break Err(ProcessError::Cancelled),
                 RunOutcome::Failed(source) => {
+                    if no_retry {
+                        break inner.halt(&source).map_err(ProcessError::from);
+                    }
                     let step = policy.step(
                         |error| inner.parse(error),
                         &source,

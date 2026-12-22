@@ -7,6 +7,14 @@ pre-1.0, so minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `provider.<id>.options.noRetry: true` sends each request to that provider
+  once, for a provider that charges per request. A failed response (a 429 or
+  5xx included), an unfinished one or a malformed tool call ends the turn with
+  its error: no session retry, no transport retry, no re-request, and no
+  automatic resume of a subagent or workflow agent. Off by default.
+
 ## [0.4.9] - 2026-12-15
 
 ### Added

@@ -591,6 +591,10 @@ impl crate::session::task_ops::PromptFacade for SessionPrompt {
         self.deps.services.run_state.cancel_count(session_id)
     }
 
+    fn retry_disabled(&self, provider_id: &str) -> bool {
+        crate::session::retry::disabled(&self.deps.config, provider_id)
+    }
+
     fn resolve_prompt_parts<'a>(
         &'a self,
         session_id: &'a str,
